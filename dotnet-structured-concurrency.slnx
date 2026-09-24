@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/dotnet-structured-concurrency/dotnet-structured-concurrency.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/dotnet-structured-concurrency.Tests/dotnet-structured-concurrency.Tests.csproj" />
+  </Folder>
+</Solution>

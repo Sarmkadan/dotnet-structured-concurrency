@@ -1,0 +1,19 @@
+## .NET
+bin/
+obj/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+*.swp
+TestResults/
+*.trx
+coverage*.json
+coverage*.xml
+*.nupkg
+*.snupkg
+.DS_Store
