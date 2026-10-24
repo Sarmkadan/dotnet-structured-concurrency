@@ -493,8 +493,9 @@ public sealed class TaskGroup : ITaskGroup
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="exception"/> is the <see cref="OperationCanceledException"/>
-    /// a child throws in response to this group's own cancellation: its token is the group's or the child's own, and
-    /// the group (or the outer token) has been cancelled. A cancellation tied to any other token is never own.
+    /// a child throws in response to its own cancellation: either its own token was cancelled (through
+    /// <see cref="IChildTask.Cancel"/> or the group), or the group (or the outer token) has been cancelled and the
+    /// exception carries the group's token. A cancellation tied to any other token is never own.
     /// Must be called with <c>_gate</c> held.
     /// </summary>
     /// <param name="exception">The exception the child completed with.</param>
@@ -506,11 +507,17 @@ public sealed class TaskGroup : ITaskGroup
             return false;
         }
 
+        // Cancelling a single child does not cancel the group, so its own token is checked on its own.
+        if (canceled.CancellationToken == childToken && childToken.IsCancellationRequested)
+        {
+            return true;
+        }
+
         if (!_cts.IsCancellationRequested && !_outerToken.IsCancellationRequested)
         {
             return false;
         }
 
-        return canceled.CancellationToken == _cts.Token || canceled.CancellationToken == childToken;
+        return canceled.CancellationToken == _cts.Token;
     }
 }
