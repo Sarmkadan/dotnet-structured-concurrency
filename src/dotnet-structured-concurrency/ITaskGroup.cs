@@ -24,19 +24,30 @@ public interface ITaskGroup : IAsyncDisposable
     /// <summary>
     /// Starts a child operation inside the scope. The child receives <see cref="Token"/> and must observe it.
     /// </summary>
+    /// <remarks>
+    /// If <paramref name="work"/> returns <see langword="null"/> instead of a task, the child completes as a failure
+    /// with an <see cref="InvalidOperationException"/>, which is reported like any other child fault.
+    /// </remarks>
     /// <param name="work">The asynchronous body of the child.</param>
     /// <param name="name">Optional diagnostic name, surfaced in <see cref="TaskGroupException"/>.</param>
     /// <returns>A handle that can be awaited or cancelled individually.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
     /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
     IChildTask Spawn(Func<CancellationToken, Task> work, string? name = null);
 
     /// <summary>
     /// Starts a child operation that produces a value.
     /// </summary>
+    /// <remarks>
+    /// If <paramref name="work"/> returns <see langword="null"/> instead of a task, the child completes as a failure
+    /// with an <see cref="InvalidOperationException"/>, which is reported like any other child fault.
+    /// </remarks>
     /// <typeparam name="T">Type of the produced value.</typeparam>
     /// <param name="work">The asynchronous body of the child.</param>
     /// <param name="name">Optional diagnostic name.</param>
     /// <returns>A handle whose <see cref="IChildTask{T}.Result"/> completes with the child's value.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
+    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
     IChildTask<T> Spawn<T>(Func<CancellationToken, Task<T>> work, string? name = null);
 
     /// <summary>

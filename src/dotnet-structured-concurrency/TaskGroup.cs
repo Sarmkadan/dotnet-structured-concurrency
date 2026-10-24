@@ -24,6 +24,9 @@ public sealed class TaskGroup : ITaskGroup
     // Null when concurrency is unbounded. Children acquire a slot before running their work and release it when it ends.
     private readonly SemaphoreSlim? _throttle;
 
+    private const string NullTaskMessage =
+        "The child's work delegate returned null instead of a Task. Return a Task (for example Task.CompletedTask) from the work delegate.";
+
     // _children, _failures, _timedOut and the _disposed check share _gate, so a child that finishes
     // before Spawn returns cannot remove itself before it has been added.
     private readonly object _gate = new();
@@ -158,30 +161,53 @@ public sealed class TaskGroup : ITaskGroup
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Starts a child operation inside the scope. The child receives <see cref="Token"/> and must observe it.
+    /// </summary>
+    /// <remarks>
+    /// If <paramref name="work"/> returns <see langword="null"/> instead of a task, the child completes as a failure
+    /// with an <see cref="InvalidOperationException"/>, which is reported like any other child fault.
+    /// </remarks>
+    /// <param name="work">The asynchronous body of the child.</param>
+    /// <param name="name">Optional diagnostic name, surfaced in <see cref="TaskGroupException"/>.</param>
+    /// <returns>A handle that can be awaited or cancelled individually.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
+    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
     public IChildTask Spawn(Func<CancellationToken, Task> work, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(work);
 
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ThrowIfDisposed();
 
-            var child = new ChildTask(name, _cts.Token, Throttle(work));
+            var child = new ChildTask(name, _cts.Token, Throttle(RejectNullTask(work)));
             return Register(child, child.Lifecycle);
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Starts a child operation that produces a value.
+    /// </summary>
+    /// <remarks>
+    /// If <paramref name="work"/> returns <see langword="null"/> instead of a task, the child completes as a failure
+    /// with an <see cref="InvalidOperationException"/>, which is reported like any other child fault.
+    /// </remarks>
+    /// <typeparam name="T">Type of the produced value.</typeparam>
+    /// <param name="work">The asynchronous body of the child.</param>
+    /// <param name="name">Optional diagnostic name.</param>
+    /// <returns>A handle whose <see cref="IChildTask{T}.Result"/> completes with the child's value.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
+    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
     public IChildTask<T> Spawn<T>(Func<CancellationToken, Task<T>> work, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(work);
 
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ThrowIfDisposed();
 
-            var child = new ChildTask<T>(name, _cts.Token, Throttle(work));
+            var child = new ChildTask<T>(name, _cts.Token, Throttle(RejectNullTask(work)));
             return Register(child, child.Lifecycle);
         }
     }
@@ -369,6 +395,31 @@ public sealed class TaskGroup : ITaskGroup
                 throttle.Release();
             }
         };
+    }
+
+    /// <summary>
+    /// Wraps a child's work so that a <see langword="null"/> task is reported as an <see cref="InvalidOperationException"/>
+    /// rather than a <see cref="NullReferenceException"/> when the child awaits it. The throw happens inside the child, so
+    /// it is recorded as that child's failure.
+    /// </summary>
+    private static Func<CancellationToken, Task> RejectNullTask(Func<CancellationToken, Task> work) => ct =>
+        work(ct) ?? throw new InvalidOperationException(NullTaskMessage);
+
+    /// <summary>
+    /// Generic counterpart of <see cref="RejectNullTask(Func{CancellationToken, Task})"/> for value-producing children.
+    /// </summary>
+    private static Func<CancellationToken, Task<T>> RejectNullTask<T>(Func<CancellationToken, Task<T>> work) => ct =>
+        work(ct) ?? throw new InvalidOperationException(NullTaskMessage);
+
+    /// <summary>
+    /// Throws <see cref="ObjectDisposedException"/> naming <see cref="TaskGroup"/> once shutdown has begun. Called with <c>_gate</c> held.
+    /// </summary>
+    private void ThrowIfDisposed()
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(TaskGroup));
+        }
     }
 
     /// <summary>

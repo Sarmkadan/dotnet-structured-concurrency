@@ -82,7 +82,8 @@ public class TaskGroupSpawnTests
         var group = TaskGroup.Open();
         await group.DisposeAsync();
 
-        Assert.Throws<ObjectDisposedException>(() => group.Spawn(_ => Task.CompletedTask));
+        var ex = Assert.Throws<ObjectDisposedException>(() => group.Spawn(_ => Task.CompletedTask));
+        Assert.Equal(nameof(TaskGroup), ex.ObjectName);
     }
 
     [Fact]
@@ -91,7 +92,68 @@ public class TaskGroupSpawnTests
         var group = TaskGroup.Open();
         await group.DisposeAsync();
 
-        Assert.Throws<ObjectDisposedException>(() => group.Spawn(_ => Task.FromResult(1)));
+        var ex = Assert.Throws<ObjectDisposedException>(() => group.Spawn(_ => Task.FromResult(1)));
+        Assert.Equal(nameof(TaskGroup), ex.ObjectName);
+    }
+
+    [Fact]
+    public async Task Spawn_NullWork_ThrowsArgumentNullException_AndDoesNotRegisterChild()
+    {
+        var group = TaskGroup.Open();
+        var release = new TaskCompletionSource();
+        var existing = group.Spawn(async _ => await release.Task);
+
+        var ex = Assert.Throws<ArgumentNullException>(() => group.Spawn(null!, "rejected"));
+
+        Assert.Equal("work", ex.ParamName);
+        Assert.Equal(1, group.ActiveCount);
+
+        release.SetResult();
+        await group.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(existing.Completion.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public void SpawnT_NullWork_ThrowsArgumentNullException()
+    {
+        var group = TaskGroup.Open();
+
+        var ex = Assert.Throws<ArgumentNullException>(() => group.Spawn<int>(null!));
+
+        Assert.Equal("work", ex.ParamName);
+    }
+
+    [Fact]
+    public async Task Spawn_WorkReturningNullTask_ReportsInvalidOperationException()
+    {
+        var group = TaskGroup.Open();
+
+        var child = group.Spawn(_ => null!, "nullTask");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => child.Completion.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Equal("nullTask", failure.Name);
+        Assert.IsType<InvalidOperationException>(failure.Exception);
+    }
+
+    [Fact]
+    public async Task SpawnT_WorkReturningNullTask_ReportsInvalidOperationException()
+    {
+        var group = TaskGroup.Open();
+
+        var child = group.Spawn<int>(_ => null!, "nullTask");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => child.Result.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Equal("nullTask", failure.Name);
+        Assert.IsType<InvalidOperationException>(failure.Exception);
     }
 
     [Fact]
