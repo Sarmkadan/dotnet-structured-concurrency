@@ -320,4 +320,30 @@ public class TaskGroupTests
         Assert.Equal(3, observedMax);
         Assert.Equal(10, entered);
     }
+
+    [Fact]
+    public async Task Timeout_CancelsChildren_AndSurfacesTimeoutException()
+    {
+        var group = TaskGroup.Open(new TaskGroupOptions { Timeout = TimeSpan.FromMilliseconds(50) });
+        var child = group.Spawn(async ct => await Task.Delay(Timeout.Infinite, ct), "slow");
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => child.Completion.WaitAsync(TimeSpan.FromSeconds(10)));
+        var failure = Assert.Single(ex.Failures);
+        Assert.Null(failure.Name);
+        Assert.IsType<TimeoutException>(failure.Exception);
+    }
+
+    [Fact]
+    public async Task Timeout_OuterCancellation_IsNotReportedAsTimeout()
+    {
+        using var outer = new CancellationTokenSource();
+        var group = TaskGroup.Open(new TaskGroupOptions { Timeout = TimeSpan.FromMilliseconds(50) }, outer.Token);
+        group.Spawn(async ct => await Task.Delay(Timeout.Infinite, ct), "slow");
+
+        outer.Cancel();
+
+        await group.DisposeAsync();
+    }
 }

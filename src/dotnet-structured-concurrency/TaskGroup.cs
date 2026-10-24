@@ -15,23 +15,41 @@ namespace StructuredConcurrency;
 public sealed class TaskGroup : ITaskGroup
 {
     private readonly TaskGroupOptions _options;
+    private readonly CancellationToken _outerToken;
     private readonly CancellationTokenSource _cts;
+
+    // Null when no timeout is configured. Armed at construction; cancelling it cancels _cts through the link.
+    private readonly CancellationTokenSource? _deadline;
 
     // Null when concurrency is unbounded. Children acquire a slot before running their work and release it when it ends.
     private readonly SemaphoreSlim? _throttle;
 
-    // _children, _failures and the _disposed check share _gate, so a child that finishes
+    // _children, _failures, _timedOut and the _disposed check share _gate, so a child that finishes
     // before Spawn returns cannot remove itself before it has been added.
     private readonly object _gate = new();
     private readonly HashSet<IChildTask> _children = new();
     private readonly List<ChildFailure> _failures = new();
     private volatile bool _disposed;
 
+    // Set when the deadline fires while the outer token is still live, so an outer cancellation is never a timeout.
+    private volatile bool _timedOut;
+
     private TaskGroup(TaskGroupOptions options, CancellationToken outerToken)
     {
         _options = options;
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+        _outerToken = outerToken;
         _throttle = options.MaxConcurrency is int max ? new SemaphoreSlim(max, max) : null;
+
+        if (options.Timeout is { } timeout)
+        {
+            _deadline = new CancellationTokenSource(timeout);
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(outerToken, _deadline.Token);
+            _deadline.Token.Register(OnDeadline);
+        }
+        else
+        {
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+        }
     }
 
     /// <summary>
@@ -217,9 +235,8 @@ public sealed class TaskGroup : ITaskGroup
             _disposed = true;
         }
 
-        // Hooks for TaskGroupOptions.Timeout (cancel _cts once the deadline passes) and
-        // TaskGroupOptions.ShutdownGracePeriod (bound the wait below and stop waiting on children that ignore
-        // their token). Neither is implemented yet; the wait is unbounded.
+        // Hook for TaskGroupOptions.ShutdownGracePeriod (bound the wait below and stop waiting on children that
+        // ignore their token). Not implemented yet; the wait is unbounded.
 
         // A child's failure is recorded in OnChildCompleted, which runs as a continuation and can lag behind
         // its Completion task. Looping until _children is empty guarantees every failure has been recorded.
@@ -245,11 +262,18 @@ public sealed class TaskGroup : ITaskGroup
         ChildFailure[] failures;
         lock (_gate)
         {
+            // The deadline is reported as a failure of the scope itself, so it has no child name.
+            if (_timedOut)
+            {
+                _failures.Add(new ChildFailure(null, new TimeoutException($"Task group exceeded its timeout of {_options.Timeout}.")));
+            }
+
             failures = _failures.ToArray();
         }
 
         // Every child has finished, so no slot is still held and no Release can run after this.
         _throttle?.Dispose();
+        _deadline?.Dispose();
         _cts.Dispose();
 
         if (failures.Length > 0)
@@ -305,6 +329,18 @@ public sealed class TaskGroup : ITaskGroup
                 throttle.Release();
             }
         };
+    }
+
+    /// <summary>
+    /// Runs when the deadline passes. Records a timeout unless the outer token was already cancelled, so an outer
+    /// cancellation is never reported as a timeout. The linked <c>_cts</c> is cancelled by the link itself.
+    /// </summary>
+    private void OnDeadline()
+    {
+        if (!_outerToken.IsCancellationRequested)
+        {
+            _timedOut = true;
+        }
     }
 
     /// <summary>
