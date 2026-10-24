@@ -35,6 +35,9 @@ internal sealed class ChildTask<T> : IChildTask<T>
     /// <inheritdoc />
     public bool IsCompleted => Result.IsCompleted;
 
+    /// <summary>The lifecycle that owns this child's token and cancellation record.</summary>
+    internal ChildLifecycle Lifecycle => _lifecycle;
+
     /// <inheritdoc />
     public void Cancel() => _lifecycle.Cancel();
 
@@ -43,6 +46,11 @@ internal sealed class ChildTask<T> : IChildTask<T>
         try
         {
             return await Task.Run(() => work(_lifecycle.Token), _lifecycle.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException canceled)
+        {
+            _lifecycle.RecordCancellation(canceled);
+            throw;
         }
         finally
         {

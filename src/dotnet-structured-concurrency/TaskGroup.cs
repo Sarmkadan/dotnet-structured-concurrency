@@ -167,7 +167,8 @@ public sealed class TaskGroup : ITaskGroup
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            return Register(new ChildTask(name, _cts.Token, Throttle(work)));
+            var child = new ChildTask(name, _cts.Token, Throttle(work));
+            return Register(child, child.Lifecycle);
         }
     }
 
@@ -180,7 +181,8 @@ public sealed class TaskGroup : ITaskGroup
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            return Register(new ChildTask<T>(name, _cts.Token, Throttle(work)));
+            var child = new ChildTask<T>(name, _cts.Token, Throttle(work));
+            return Register(child, child.Lifecycle);
         }
     }
 
@@ -419,12 +421,14 @@ public sealed class TaskGroup : ITaskGroup
     /// Adds a freshly created child to the scope and hooks its completion. Must be called with <c>_gate</c> held,
     /// after the disposed check, so the child is in <c>_children</c> before it can finish.
     /// </summary>
-    private TChild Register<TChild>(TChild child) where TChild : IChildTask
+    /// <param name="child">The child to add.</param>
+    /// <param name="lifecycle">The child's lifecycle; its token and recorded cancellation tell own cancellations from foreign ones.</param>
+    private TChild Register<TChild>(TChild child, ChildLifecycle lifecycle) where TChild : IChildTask
     {
         _children.Add(child);
 
         child.Completion.ContinueWith(
-            t => OnChildCompleted(child, t),
+            t => OnChildCompleted(child, lifecycle, t),
             CancellationToken.None,
             TaskContinuationOptions.None,
             TaskScheduler.Default);
@@ -432,7 +436,7 @@ public sealed class TaskGroup : ITaskGroup
         return child;
     }
 
-    private void OnChildCompleted(IChildTask child, Task completion)
+    private void OnChildCompleted(IChildTask child, ChildLifecycle lifecycle, Task completion)
     {
         var cancelSiblings = false;
 
@@ -440,15 +444,19 @@ public sealed class TaskGroup : ITaskGroup
         {
             _children.Remove(child);
 
-            if (!completion.IsFaulted)
+            if (!completion.IsFaulted && !completion.IsCanceled)
             {
                 return;
             }
 
-            var exception = UnwrapSingle(completion.Exception!);
+            // A cancelled child has no exception on its task; without a recorded one it was cancelled before its work
+            // threw, which can only come from its own token.
+            var exception = completion.IsFaulted
+                ? UnwrapSingle(completion.Exception!)
+                : lifecycle.Cancellation ?? new OperationCanceledException(lifecycle.Token);
 
-            // Own-cancellation is not a failure under either policy.
-            if (!IsRealFailure(exception))
+            // Own-cancellation is not a failure under either policy when the option says so.
+            if (_options.IgnoreOwnCancellation && IsOwnCancellation(exception, lifecycle.Token))
             {
                 return;
             }
@@ -484,8 +492,25 @@ public sealed class TaskGroup : ITaskGroup
         aggregate.InnerExceptions.Count == 1 ? aggregate.InnerExceptions[0] : aggregate;
 
     /// <summary>
-    /// A fault is a real failure unless it is the <see cref="OperationCanceledException"/> a child throws in response
-    /// to this group's own cancellation. Must be called with <c>_gate</c> held.
+    /// Returns <see langword="true"/> when <paramref name="exception"/> is the <see cref="OperationCanceledException"/>
+    /// a child throws in response to this group's own cancellation: its token is the group's or the child's own, and
+    /// the group (or the outer token) has been cancelled. A cancellation tied to any other token is never own.
+    /// Must be called with <c>_gate</c> held.
     /// </summary>
-    private bool IsRealFailure(Exception exception) => exception is not OperationCanceledException || !_cts.IsCancellationRequested;
+    /// <param name="exception">The exception the child completed with.</param>
+    /// <param name="childToken">The child's own token.</param>
+    private bool IsOwnCancellation(Exception exception, CancellationToken childToken)
+    {
+        if (exception is not OperationCanceledException canceled)
+        {
+            return false;
+        }
+
+        if (!_cts.IsCancellationRequested && !_outerToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return canceled.CancellationToken == _cts.Token || canceled.CancellationToken == childToken;
+    }
 }

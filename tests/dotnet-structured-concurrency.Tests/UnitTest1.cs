@@ -251,9 +251,17 @@ public class TaskGroupTests
     [Fact]
     public async Task RunAsync_BodyAndChildFault_ThrowsAggregateWithBothInners()
     {
-        var ex = await Assert.ThrowsAsync<AggregateException>(() => TaskGroup.RunAsync(group =>
+        var ex = await Assert.ThrowsAsync<AggregateException>(() => TaskGroup.RunAsync(async group =>
         {
-            group.Spawn(_ => Task.FromException(new IOException("child")), "failing");
+            // Wait until the child runs: a child cancelled before it starts never faults, so the test would race the cancel.
+            var started = new TaskCompletionSource();
+            group.Spawn(async _ =>
+            {
+                started.SetResult();
+                await Task.Yield();
+                throw new IOException("child");
+            }, "failing");
+            await started.Task;
             throw new InvalidOperationException("body");
         }));
 
@@ -376,5 +384,63 @@ public class TaskGroupTests
         {
             neverCompleted.SetResult();
         }
+    }
+
+    [Fact]
+    public async Task OwnCancellation_IsNotReported_ByDefault()
+    {
+        var group = TaskGroup.Open();
+        var started = new TaskCompletionSource();
+        var child = group.Spawn(async ct =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }, "cancelled");
+
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        group.Cancel();
+
+        await group.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(child.Completion.IsCanceled);
+    }
+
+    [Fact]
+    public async Task OwnCancellation_IsReported_WhenOptionDisabled()
+    {
+        var group = TaskGroup.Open(new TaskGroupOptions { IgnoreOwnCancellation = false });
+        var started = new TaskCompletionSource();
+        group.Spawn(async ct =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }, "cancelled");
+
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        group.Cancel();
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Equal("cancelled", failure.Name);
+        Assert.IsAssignableFrom<OperationCanceledException>(failure.Exception);
+    }
+
+    [Fact]
+    public async Task ForeignCancellation_IsReported()
+    {
+        using var foreign = new CancellationTokenSource();
+        var group = TaskGroup.Open();
+        group.Spawn(async _ =>
+        {
+            await Task.Yield();
+            throw new OperationCanceledException(foreign.Token);
+        }, "foreign");
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Equal("foreign", failure.Name);
+        Assert.IsAssignableFrom<OperationCanceledException>(failure.Exception);
     }
 }

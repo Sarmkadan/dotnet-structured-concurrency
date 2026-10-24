@@ -17,10 +17,22 @@ internal sealed class ChildLifecycle
     public ChildLifecycle(CancellationToken groupToken)
     {
         _linkedCts = CancellationTokenSource.CreateLinkedTokenSource(groupToken);
+        // Read once here: the source is disposed on release, and the token is still needed to classify the child's outcome.
+        Token = _linkedCts.Token;
     }
 
     /// <summary>Token handed to the child's work.</summary>
-    public CancellationToken Token => _linkedCts.Token;
+    public CancellationToken Token { get; }
+
+    /// <summary>
+    /// The <see cref="OperationCanceledException"/> the child's work threw, if it finished by cancellation. A cancelled
+    /// task does not keep its exception, so the group reads it from here to tell the child's own cancellation from a foreign one.
+    /// </summary>
+    public OperationCanceledException? Cancellation { get; private set; }
+
+    /// <summary>Keeps the cancellation the child's work threw. Called by the child before its task is completed.</summary>
+    /// <param name="cancellation">The exception thrown by the child's work.</param>
+    public void RecordCancellation(OperationCanceledException cancellation) => Cancellation = cancellation;
 
     /// <summary>Cancels this child only. A no-op once the child has been released.</summary>
     public void Cancel()
