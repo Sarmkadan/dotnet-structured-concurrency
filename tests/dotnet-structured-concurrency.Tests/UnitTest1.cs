@@ -149,6 +149,38 @@ public class TaskGroupTests
     }
 
     [Fact]
+    public async Task CancelSiblings_FirstFaultCancelsToken_AndOnlyFirstIsReported()
+    {
+        var group = TaskGroup.Open(new TaskGroupOptions { FailurePolicy = FailurePolicy.CancelSiblings });
+        var releaseFirst = new TaskCompletionSource();
+        var releaseSecond = new TaskCompletionSource();
+
+        var sibling = group.Spawn(async ct => await Task.Delay(Timeout.Infinite, ct), "sibling");
+        group.Spawn(async _ =>
+        {
+            await releaseFirst.Task;
+            throw new InvalidOperationException("first");
+        }, "first");
+        group.Spawn(async _ =>
+        {
+            await releaseSecond.Task;
+            throw new IOException("second");
+        }, "second");
+
+        releaseFirst.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sibling.Completion.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(group.Token.IsCancellationRequested);
+
+        releaseSecond.SetResult();
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask());
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Equal("first", failure.Name);
+        Assert.IsType<InvalidOperationException>(failure.Exception);
+    }
+
+    [Fact]
     public async Task RunAsync_ClosesScope_AfterBody()
     {
         var finished = false;

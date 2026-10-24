@@ -281,14 +281,44 @@ public sealed class TaskGroup : ITaskGroup
 
     private void OnChildCompleted(IChildTask child, Task completion)
     {
+        var cancelSiblings = false;
+
         lock (_gate)
         {
             _children.Remove(child);
 
-            if (completion.IsFaulted)
+            if (!completion.IsFaulted)
             {
-                _failures.Add(new ChildFailure(child.Name, completion.Exception!.InnerException ?? completion.Exception));
+                return;
             }
+
+            var exception = completion.Exception!.InnerException ?? completion.Exception;
+
+            if (_options.FailurePolicy == FailurePolicy.CancelSiblings)
+            {
+                // The first real failure wins. Under this policy _failures never holds more than one entry, so
+                // checking it under _gate keeps the decision exact when two children fault at the same time.
+                if (_failures.Count > 0 || !IsRealFailure(exception))
+                {
+                    return;
+                }
+
+                cancelSiblings = true;
+            }
+
+            _failures.Add(new ChildFailure(child.Name, exception));
+        }
+
+        // Outside _gate: cancellation runs registered callbacks synchronously, and those must not run under the lock.
+        if (cancelSiblings)
+        {
+            Cancel();
         }
     }
+
+    /// <summary>
+    /// A fault is a real failure unless it is the <see cref="OperationCanceledException"/> a child throws in response
+    /// to this group's own cancellation. Must be called with <c>_gate</c> held.
+    /// </summary>
+    private bool IsRealFailure(Exception exception) => exception is not OperationCanceledException || !_cts.IsCancellationRequested;
 }
