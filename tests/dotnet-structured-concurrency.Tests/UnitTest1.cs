@@ -32,4 +32,14 @@ public class TaskGroupTests
         Assert.True(ran);
         Assert.True(child.IsCompleted);
     }
+
+    [Fact]
+    public async Task SpawnT_ReturnsValue_ViaResult()
+    {
+        var group = TaskGroup.Open();
+
+        var child = group.Spawn(_ => Task.FromResult(42));
+
+        Assert.Equal(42, await child.Result);
+    }
 }

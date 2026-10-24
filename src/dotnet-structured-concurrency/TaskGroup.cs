@@ -20,7 +20,7 @@ public sealed class TaskGroup : ITaskGroup
     // _children, _failures and the _disposed check share _gate, so a child that finishes
     // before Spawn returns cannot remove itself before it has been added.
     private readonly object _gate = new();
-    private readonly HashSet<ChildTask> _children = new();
+    private readonly HashSet<IChildTask> _children = new();
     private readonly List<ChildFailure> _failures = new();
     private volatile bool _disposed;
 
@@ -63,22 +63,22 @@ public sealed class TaskGroup : ITaskGroup
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            var child = new ChildTask(name, _cts.Token, work);
-            _children.Add(child);
-
-            child.Completion.ContinueWith(
-                t => OnChildCompleted(child, name, t),
-                CancellationToken.None,
-                TaskContinuationOptions.None,
-                TaskScheduler.Default);
-
-            return child;
+            return Register(new ChildTask(name, _cts.Token, work));
         }
     }
 
     /// <inheritdoc />
     public IChildTask<T> Spawn<T>(Func<CancellationToken, Task<T>> work, string? name = null)
-        => throw new NotImplementedException();
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            return Register(new ChildTask<T>(name, _cts.Token, work));
+        }
+    }
 
     /// <inheritdoc />
     public void Cancel() => throw new NotImplementedException();
@@ -94,7 +94,24 @@ public sealed class TaskGroup : ITaskGroup
         throw new NotImplementedException();
     }
 
-    private void OnChildCompleted(ChildTask child, string? name, Task completion)
+    /// <summary>
+    /// Adds a freshly created child to the scope and hooks its completion. Must be called with <c>_gate</c> held,
+    /// after the disposed check, so the child is in <c>_children</c> before it can finish.
+    /// </summary>
+    private TChild Register<TChild>(TChild child) where TChild : IChildTask
+    {
+        _children.Add(child);
+
+        child.Completion.ContinueWith(
+            t => OnChildCompleted(child, t),
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default);
+
+        return child;
+    }
+
+    private void OnChildCompleted(IChildTask child, Task completion)
     {
         lock (_gate)
         {
@@ -102,7 +119,7 @@ public sealed class TaskGroup : ITaskGroup
 
             if (completion.IsFaulted)
             {
-                _failures.Add(new ChildFailure(name, completion.Exception!.InnerException ?? completion.Exception));
+                _failures.Add(new ChildFailure(child.Name, completion.Exception!.InnerException ?? completion.Exception));
             }
         }
     }
