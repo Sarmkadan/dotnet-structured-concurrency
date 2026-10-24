@@ -67,4 +67,42 @@ public class TaskGroupExceptionTests
         Assert.Single(exception.Failures);
         Assert.Single(exception.InnerExceptions);
     }
+
+    [Fact]
+    public void Ctor_NullFailures_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => new TaskGroupException(null!));
+    }
+
+    [Fact]
+    public void Ctor_EmptyFailures_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => new TaskGroupException(Array.Empty<ChildFailure>()));
+    }
+
+    [Fact]
+    public void Ctor_NullElement_Throws()
+    {
+        var failures = new ChildFailure?[]
+        {
+            new ChildFailure("alpha", new InvalidOperationException("one")),
+            null,
+        };
+
+        Assert.Throws<ArgumentException>(() => new TaskGroupException(failures!));
+    }
+
+    [Fact]
+    public void ChildFailure_NullException_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => new ChildFailure("alpha", null!));
+    }
+
+    [Fact]
+    public void Ctor_ElementWithNullException_Throws()
+    {
+        var broken = new ChildFailure("alpha", new InvalidOperationException("one")) with { Exception = null! };
+
+        Assert.Throws<ArgumentException>(() => new TaskGroupException(new[] { broken }));
+    }
 }
