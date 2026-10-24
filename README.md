@@ -112,6 +112,128 @@ static async Task RunBatchAsync(IEnumerable<string> jobs, CancellationToken ct)
 }
 ```
 
+## Error handling
+
+A child that throws is recorded by its group. The failure surfaces when the scope exits: leaving an
+`await using` block or the `TaskGroup.RunAsync` call throws a `TaskGroupException`.
+
+- `TaskGroupException` derives from `AggregateException`. Its `Failures` property is an
+  `IReadOnlyList<ChildFailure>` in the order the failures were observed. Each `ChildFailure` has a `Name`
+  (the `name` passed to `Spawn`, or `null`) and an `Exception`. `InnerExceptions` holds the same exceptions.
+- `FailurePolicy.CancelSiblings` (default): the first child fault cancels the group and is the only child
+  failure reported. Later faults from siblings are not recorded.
+- `FailurePolicy.CollectAll`: siblings run to completion and every failure is reported.
+- `OperationCanceledException` that a child throws in response to its own cancellation (the group token,
+  `ITaskGroup.Cancel()`, the outer token, or `IChildTask.Cancel()`) is not a failure while
+  `IgnoreOwnCancellation` is `true` (the default). Set it to `false` to report it like any other fault.
+  An `OperationCanceledException` for some other token is still a failure.
+- A `Timeout` is added at scope exit as a `TimeoutException` entry with `Name == null`. A child abandoned after
+  `ShutdownGracePeriod` is reported as a `TimeoutException` with its own name. A timed-out group under
+  `CancelSiblings` can therefore report two entries: the child fault and the timeout.
+
+Handle the exception at the scope boundary and switch on the failure:
+
+```csharp
+using System.Net.Http;
+using StructuredConcurrency;
+
+static async Task RefreshAsync(HttpClient http, CancellationToken ct)
+{
+    try
+    {
+        await using var group = TaskGroup.Open(ct: ct);
+
+        group.Spawn(token => http.GetStringAsync("/users", token), name: "users");
+        group.Spawn(token => http.GetStringAsync("/orders", token), name: "orders");
+    }
+    catch (TaskGroupException ex)
+    {
+        var failure = ex.Failures[0];
+
+        switch (failure.Exception)
+        {
+            case HttpRequestException httpError:
+                Console.Error.WriteLine($"{failure.Name}: request failed ({httpError.StatusCode})");
+                break;
+            case TimeoutException:
+                Console.Error.WriteLine("scope timed out");
+                break;
+            default:
+                throw;
+        }
+    }
+}
+```
+
+`IChildTask<T>.Result` lets you await one child before the scope closes. Awaiting it throws that child's own
+exception, not a `TaskGroupException`. The failure is still reported when the scope exits.
+
+```csharp
+using StructuredConcurrency;
+
+static async Task<string> FetchPageAsync(HttpClient http, CancellationToken ct)
+{
+    await using var group = TaskGroup.Open(ct: ct);
+
+    var summary = group.Spawn(token => http.GetStringAsync("/summary", token), name: "summary");
+    var details = group.Spawn(token => http.GetStringAsync("/details", token), name: "details");
+
+    // Resumes as soon as "summary" finishes, even while "details" is still running.
+    var head = await summary.Result;
+
+    // If "summary" had faulted, the await above threw HttpRequestException. Leaving this method still raises
+    // a TaskGroupException from DisposeAsync, which replaces the in-flight exception and lists "summary".
+    return head + await details.Result;
+}
+```
+
+Cancel one child with `IChildTask.Cancel()`, or the whole group with `ITaskGroup.Cancel()`:
+
+```csharp
+using StructuredConcurrency;
+
+static async Task RunDashboardAsync(HttpClient http, CancellationToken ct)
+{
+    await using var group = TaskGroup.Open(ct: ct);
+
+    IChildTask prefetch = group.Spawn(token => http.GetStringAsync("/prefetch", token), name: "prefetch");
+    IChildTask feed = group.Spawn(token => PollFeedAsync(http, token), name: "feed");
+
+    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+
+    // Cancels "prefetch" only. "feed" keeps running, and the cancelled child is not reported as a failure.
+    prefetch.Cancel();
+
+    await Task.Delay(TimeSpan.FromSeconds(30), ct);
+
+    // Cancels every child through group.Token. Leaving the block still waits for "feed" to observe it.
+    group.Cancel();
+}
+
+static async Task PollFeedAsync(HttpClient http, CancellationToken ct)
+{
+    while (true)
+    {
+        await http.GetStringAsync("/feed", ct);
+        await Task.Delay(TimeSpan.FromSeconds(1), ct);
+    }
+}
+```
+
+## Comparison
+
+`Task.WhenAll` waits for the tasks it is given, but it does not own them. The differences that matter for
+error handling:
+
+| Concern | `Task.WhenAll` | `TaskGroup` |
+|---------|----------------|-------------|
+| A child fails | Siblings keep running; nothing cancels them | `CancelSiblings` cancels the group at the first fault; `CollectAll` lets siblings finish |
+| Leaked siblings | Tasks started outside `WhenAll` (for example fire-and-forget `Task.Run`) can outlive the method | Every child is awaited when the scope exits; none outlive it |
+| Lost exceptions | `await` rethrows one exception; the rest are visible only through the combined task's `Exception` and are easy to drop | Every reported failure is in `Failures`, with the child's `Name` |
+| Concurrency limit | None; needs a hand-written `SemaphoreSlim` | `TaskGroupOptions.MaxConcurrency` |
+| Scope deadline | None; needs a separate `CancellationTokenSource` | `TaskGroupOptions.Timeout`, reported as `TimeoutException` |
+| Cancel one child | Needs a dedicated `CancellationTokenSource` per task | `IChildTask.Cancel()` |
+
 ## Installation
 
 ```bash
