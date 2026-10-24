@@ -17,3 +17,5 @@ coverage*.xml
 *.nupkg
 *.snupkg
 .DS_Store
+BenchmarkDotNet.Artifacts/
+.aider*
