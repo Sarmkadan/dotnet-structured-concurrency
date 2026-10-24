@@ -47,6 +47,71 @@ await TaskGroup.RunAsync(async g =>
 }, ct: cancellationToken);
 ```
 
+## Options
+
+`TaskGroupOptions` is an immutable set of `init` properties passed to `TaskGroup.Open` or `TaskGroup.RunAsync`.
+`TaskGroupOptions.Default` is fail-fast, unbounded, without a timeout.
+
+| Property | Type | Default | Meaning |
+|----------|------|---------|---------|
+| `FailurePolicy` | `FailurePolicy` | `CancelSiblings` | What happens when a child faults. `CancelSiblings`: the group is cancelled at the first failure and that failure is rethrown in a `TaskGroupException` at scope exit. `CollectAll`: siblings run to completion and every failure is collected into the `TaskGroupException`. |
+| `MaxConcurrency` | `int?` | `null` (unbounded) | Maximum number of children running at once. Extra children wait for a slot and start as slots free up. |
+| `Timeout` | `TimeSpan?` | `null` (no timeout) | Overall deadline for the scope. When it passes, the group is cancelled and disposal reports a `TimeoutException` inside a `TaskGroupException`. An outer cancellation is never reported as a timeout. |
+| `ShutdownGracePeriod` | `TimeSpan?` | `null` (wait indefinitely) | After cancellation, how long disposal waits for children that ignore their token. Children still running when it ends are abandoned and each is reported as a `TimeoutException`. Their work is not stopped. |
+| `IgnoreOwnCancellation` | `bool` | `true` | When `true`, an `OperationCanceledException` that a child throws in response to the group's own cancellation (or its own `Cancel()`) is not reported as a failure. When `false`, it is reported like any other fault. |
+
+Throttled fan-out: download up to four files at a time and collect the results in input order.
+
+```csharp
+using StructuredConcurrency;
+
+static async Task<byte[][]> DownloadAllAsync(
+    HttpClient http, IReadOnlyList<string> urls, CancellationToken ct)
+{
+    await using var group = TaskGroup.Open(
+        new TaskGroupOptions { MaxConcurrency = 4 },
+        ct: ct);
+
+    var children = urls
+        .Select(url => group.Spawn(token => http.GetByteArrayAsync(url, token), name: url))
+        .ToList();
+
+    // Leaving the using block awaits every child; the results are already available here.
+    return await Task.WhenAll(children.Select(c => c.Result));
+}
+```
+
+Batch job with `CollectAll`: every job runs even when some fail, and each failure is logged once the batch ends.
+
+```csharp
+using StructuredConcurrency;
+
+static async Task RunBatchAsync(IEnumerable<string> jobs, CancellationToken ct)
+{
+    var options = new TaskGroupOptions { FailurePolicy = FailurePolicy.CollectAll };
+
+    try
+    {
+        await TaskGroup.RunAsync(group =>
+        {
+            foreach (var job in jobs)
+            {
+                group.Spawn(token => ProcessAsync(job, token), name: job);
+            }
+
+            return Task.CompletedTask;
+        }, options, ct);
+    }
+    catch (TaskGroupException ex)
+    {
+        foreach (var failure in ex.Failures)
+        {
+            Console.Error.WriteLine($"{failure.Name ?? "(unnamed)"}: {failure.Exception.Message}");
+        }
+    }
+}
+```
+
 ## Installation
 
 ```bash
@@ -55,7 +120,7 @@ dotnet add package dotnet-structured-concurrency
 
 ## Status
 
-Early scaffold: public API is defined, implementation is in progress.
+Feature-complete: the public API described above is fully implemented.
 
 ## License
 
