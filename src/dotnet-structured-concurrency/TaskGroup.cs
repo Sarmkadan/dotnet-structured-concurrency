@@ -292,13 +292,19 @@ public sealed class TaskGroup : ITaskGroup
                 return;
             }
 
-            var exception = completion.Exception!.InnerException ?? completion.Exception;
+            var exception = UnwrapSingle(completion.Exception!);
+
+            // Own-cancellation is not a failure under either policy.
+            if (!IsRealFailure(exception))
+            {
+                return;
+            }
 
             if (_options.FailurePolicy == FailurePolicy.CancelSiblings)
             {
                 // The first real failure wins. Under this policy _failures never holds more than one entry, so
                 // checking it under _gate keeps the decision exact when two children fault at the same time.
-                if (_failures.Count > 0 || !IsRealFailure(exception))
+                if (_failures.Count > 0)
                 {
                     return;
                 }
@@ -306,6 +312,7 @@ public sealed class TaskGroup : ITaskGroup
                 cancelSiblings = true;
             }
 
+            // CollectAll: no cancellation; every real failure is kept, in the order it was observed.
             _failures.Add(new ChildFailure(child.Name, exception));
         }
 
@@ -315,6 +322,13 @@ public sealed class TaskGroup : ITaskGroup
             Cancel();
         }
     }
+
+    /// <summary>
+    /// Returns the original exception when <paramref name="aggregate"/> wraps exactly one, so a child's
+    /// <c>ChildFailure.Exception</c> is the exception the child threw; otherwise returns the aggregate itself.
+    /// </summary>
+    private static Exception UnwrapSingle(AggregateException aggregate) =>
+        aggregate.InnerExceptions.Count == 1 ? aggregate.InnerExceptions[0] : aggregate;
 
     /// <summary>
     /// A fault is a real failure unless it is the <see cref="OperationCanceledException"/> a child throws in response

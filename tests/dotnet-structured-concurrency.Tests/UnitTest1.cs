@@ -181,6 +181,39 @@ public class TaskGroupTests
     }
 
     [Fact]
+    public async Task CollectAll_LetsSiblingsFinish_AndAggregatesAllFailures()
+    {
+        var group = TaskGroup.Open(new TaskGroupOptions { FailurePolicy = FailurePolicy.CollectAll });
+        var release = new TaskCompletionSource();
+        var reached = new TaskCompletionSource();
+
+        var first = group.Spawn(_ => Task.FromException(new InvalidOperationException("first")), "first");
+        var second = group.Spawn(_ => Task.FromException(new IOException("second")), "second");
+        var survivor = group.Spawn(async ct =>
+        {
+            await release.Task;
+
+            // Would throw if the group had been cancelled by the faults above.
+            ct.ThrowIfCancellationRequested();
+            reached.SetResult();
+        }, "survivor");
+
+        // Release the survivor only once both faults have finished, so it runs after they are recorded.
+        await Task.WhenAll(first.Completion.ContinueWith(_ => { }), second.Completion.ContinueWith(_ => { }));
+        release.SetResult();
+        await survivor.Completion;
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask());
+
+        Assert.True(reached.Task.IsCompletedSuccessfully);
+        Assert.Equal(2, ex.Failures.Count);
+        Assert.Equal(2, ex.InnerExceptions.Count);
+        Assert.Contains(ex.Failures, f => f.Name == "first" && f.Exception is InvalidOperationException);
+        Assert.Contains(ex.Failures, f => f.Name == "second" && f.Exception is IOException);
+        Assert.Equal(ex.Failures.Select(f => f.Exception), ex.InnerExceptions);
+    }
+
+    [Fact]
     public async Task RunAsync_ClosesScope_AfterBody()
     {
         var finished = false;
