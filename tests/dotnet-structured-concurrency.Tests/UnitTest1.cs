@@ -118,6 +118,25 @@ public class TaskGroupTests
     }
 
     [Fact]
+    public async Task WaitAllAsync_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var group = TaskGroup.Open();
+        await group.DisposeAsync();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => group.WaitAllAsync());
+    }
+
+    [Fact]
+    public void RunAsync_NullBody_ThrowsSynchronously()
+    {
+        // Block lambda binds to Action, so the throw is expected synchronously. xUnit2014 cannot tell that RunAsync's
+        // Task is only discarded here, so it is suppressed for this line: the point of the test is the synchronous throw.
+#pragma warning disable xUnit2014
+        Assert.Throws<ArgumentNullException>(() => { TaskGroup.RunAsync(null!); });
+#pragma warning restore xUnit2014
+    }
+
+    [Fact]
     public async Task DisposeAsync_AwaitsAllChildren()
     {
         var group = TaskGroup.Open();

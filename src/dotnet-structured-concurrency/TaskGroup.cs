@@ -61,6 +61,11 @@ public sealed class TaskGroup : ITaskGroup
     /// <param name="options">Behavioural options; <see cref="TaskGroupOptions.Default"/> when omitted.</param>
     /// <param name="ct">Outer token; its cancellation cancels the whole group.</param>
     /// <returns>An open task group. Dispose it to close the scope.</returns>
+    /// <remarks>
+    /// <paramref name="ct"/> is linked into the group's token with <see cref="CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, CancellationToken)"/>,
+    /// so a token whose source has already been disposed is not checked here: the group is opened without an error and
+    /// that token's cancellation never reaches it. Pass a token from a live source.
+    /// </remarks>
     public static TaskGroup Open(TaskGroupOptions? options = null, CancellationToken ct = default)
         => new(options ?? TaskGroupOptions.Default, ct);
 
@@ -83,10 +88,17 @@ public sealed class TaskGroup : ITaskGroup
     /// <param name="options">Behavioural options; <see cref="TaskGroupOptions.Default"/> when omitted.</param>
     /// <param name="ct">Outer token; its cancellation cancels the whole group.</param>
     /// <returns>A task that completes once the body has finished and every child has been awaited.</returns>
-    public static async Task RunAsync(Func<ITaskGroup, Task> body, TaskGroupOptions? options = null, CancellationToken ct = default)
+    /// <exception cref="ArgumentNullException"><paramref name="body"/> is <see langword="null"/>. Thrown synchronously, not through the returned task.</exception>
+    /// <exception cref="TaskGroupException">Thrown through the returned task when a child faulted and the body completed normally.</exception>
+    public static Task RunAsync(Func<ITaskGroup, Task> body, TaskGroupOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(body);
 
+        return RunScopeAsync(body, options, ct);
+    }
+
+    private static async Task RunScopeAsync(Func<ITaskGroup, Task> body, TaskGroupOptions? options, CancellationToken ct)
+    {
         var group = Open(options, ct);
         try
         {
@@ -125,10 +137,16 @@ public sealed class TaskGroup : ITaskGroup
     /// <param name="options">Behavioural options; <see cref="TaskGroupOptions.Default"/> when omitted.</param>
     /// <param name="ct">Outer token; its cancellation cancels the whole group.</param>
     /// <returns>The value returned by <paramref name="body"/>, available once every child has been awaited.</returns>
-    public static async Task<T> RunAsync<T>(Func<ITaskGroup, Task<T>> body, TaskGroupOptions? options = null, CancellationToken ct = default)
+    /// <exception cref="ArgumentNullException"><paramref name="body"/> is <see langword="null"/>. Thrown synchronously, not through the returned task.</exception>
+    public static Task<T> RunAsync<T>(Func<ITaskGroup, Task<T>> body, TaskGroupOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(body);
 
+        return RunScopeAsync(body, options, ct);
+    }
+
+    private static async Task<T> RunScopeAsync<T>(Func<ITaskGroup, Task<T>> body, TaskGroupOptions? options, CancellationToken ct)
+    {
         T? result = default;
         // Block body without a return value, so overload resolution picks the Task overload rather than recursing into this one.
         await RunAsync(async group => { result = await body(group).ConfigureAwait(false); }, options, ct).ConfigureAwait(false);
@@ -228,11 +246,14 @@ public sealed class TaskGroup : ITaskGroup
     }
 
     /// <inheritdoc />
+    /// <exception cref="ObjectDisposedException">The group has already been disposed. Thrown through the returned task.</exception>
     public async Task WaitAllAsync(CancellationToken cancellationToken = default)
     {
         Task[] snapshot;
         lock (_gate)
         {
+            ThrowIfDisposed();
+
             // Children spawned after this point are deliberately not awaited.
             snapshot = _children.Select(child => child.Completion).ToArray();
         }
