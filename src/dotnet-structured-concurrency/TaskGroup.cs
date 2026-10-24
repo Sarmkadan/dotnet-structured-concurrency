@@ -101,7 +101,19 @@ public sealed class TaskGroup : ITaskGroup
     }
 
     /// <inheritdoc />
-    public void Cancel() => throw new NotImplementedException();
+    public void Cancel()
+    {
+        try
+        {
+            // Cancelling the CTS fires the callbacks of every linked child token. Not under _gate: child
+            // completion takes _gate, and the cancel must not wait on it.
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The scope has already been closed; there is nothing left to cancel.
+        }
+    }
 
     /// <inheritdoc />
     public Task WaitAllAsync(CancellationToken cancellationToken = default)

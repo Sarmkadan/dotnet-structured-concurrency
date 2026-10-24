@@ -44,6 +44,18 @@ public class TaskGroupTests
     }
 
     [Fact]
+    public void Cancel_CancelsGroupToken_AndIsIdempotent()
+    {
+        var group = TaskGroup.Open();
+
+        Assert.False(group.Token.IsCancellationRequested);
+        group.Cancel();
+        Assert.True(group.Token.IsCancellationRequested);
+        group.Cancel();
+        Assert.True(group.Token.IsCancellationRequested);
+    }
+
+    [Fact]
     public void ActiveCount_IsZero_ForFreshGroup()
     {
         var group = TaskGroup.Open();
