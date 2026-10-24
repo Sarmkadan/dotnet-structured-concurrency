@@ -42,4 +42,28 @@ public class TaskGroupTests
 
         Assert.Equal(42, await child.Result);
     }
+
+    [Fact]
+    public void ActiveCount_IsZero_ForFreshGroup()
+    {
+        var group = TaskGroup.Open();
+
+        Assert.Equal(0, group.ActiveCount);
+    }
+
+    [Fact]
+    public async Task ActiveCount_DropsToZero_AfterChildrenComplete()
+    {
+        var group = TaskGroup.Open();
+        var release = new TaskCompletionSource();
+
+        var child = group.Spawn(async _ => await release.Task);
+
+        Assert.Equal(1, group.ActiveCount);
+
+        release.SetResult();
+        await child.Completion;
+
+        Assert.Equal(0, group.ActiveCount);
+    }
 }

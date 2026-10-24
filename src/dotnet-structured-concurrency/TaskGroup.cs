@@ -52,7 +52,27 @@ public sealed class TaskGroup : ITaskGroup
     public CancellationToken Token => _cts.Token;
 
     /// <inheritdoc />
-    public int ActiveCount => throw new NotImplementedException();
+    public int ActiveCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                // Removal in OnChildCompleted runs on a continuation, so a finished child may still be in
+                // _children for a moment; IsCompleted makes the count exact as soon as a child finishes.
+                var active = 0;
+                foreach (var child in _children)
+                {
+                    if (!child.IsCompleted)
+                    {
+                        active++;
+                    }
+                }
+
+                return active;
+            }
+        }
+    }
 
     /// <inheritdoc />
     public IChildTask Spawn(Func<CancellationToken, Task> work, string? name = null)
