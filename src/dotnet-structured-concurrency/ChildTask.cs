@@ -5,9 +5,7 @@ namespace StructuredConcurrency;
 /// </summary>
 internal sealed class ChildTask : IChildTask
 {
-    private readonly CancellationTokenSource _linkedCts;
-    private readonly object _gate = new();
-    private bool _disposed;
+    private readonly ChildLifecycle _lifecycle;
 
     /// <summary>
     /// Starts <paramref name="work"/> on the thread pool.
@@ -20,8 +18,8 @@ internal sealed class ChildTask : IChildTask
         ArgumentNullException.ThrowIfNull(work);
 
         Name = name;
-        _linkedCts = CancellationTokenSource.CreateLinkedTokenSource(groupToken);
-        Completion = RunAsync(work, _linkedCts.Token);
+        _lifecycle = new ChildLifecycle(groupToken);
+        Completion = RunAsync(work);
     }
 
     /// <inheritdoc />
@@ -34,31 +32,17 @@ internal sealed class ChildTask : IChildTask
     public bool IsCompleted => Completion.IsCompleted;
 
     /// <inheritdoc />
-    public void Cancel()
-    {
-        lock (_gate)
-        {
-            // Once the child has finished its CTS is disposed; cancelling a finished child is a no-op.
-            if (!_disposed)
-            {
-                _linkedCts.Cancel();
-            }
-        }
-    }
+    public void Cancel() => _lifecycle.Cancel();
 
-    private async Task RunAsync(Func<CancellationToken, Task> work, CancellationToken token)
+    private async Task RunAsync(Func<CancellationToken, Task> work)
     {
         try
         {
-            await Task.Run(() => work(token), token).ConfigureAwait(false);
+            await Task.Run(() => work(_lifecycle.Token), _lifecycle.Token).ConfigureAwait(false);
         }
         finally
         {
-            lock (_gate)
-            {
-                _disposed = true;
-                _linkedCts.Dispose();
-            }
+            _lifecycle.Release();
         }
     }
 }
