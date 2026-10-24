@@ -17,6 +17,13 @@ public sealed class TaskGroup : ITaskGroup
     private readonly TaskGroupOptions _options;
     private readonly CancellationTokenSource _cts;
 
+    // _children, _failures and the _disposed check share _gate, so a child that finishes
+    // before Spawn returns cannot remove itself before it has been added.
+    private readonly object _gate = new();
+    private readonly HashSet<ChildTask> _children = new();
+    private readonly List<ChildFailure> _failures = new();
+    private volatile bool _disposed;
+
     private TaskGroup(TaskGroupOptions options, CancellationToken outerToken)
     {
         _options = options;
@@ -49,7 +56,25 @@ public sealed class TaskGroup : ITaskGroup
 
     /// <inheritdoc />
     public IChildTask Spawn(Func<CancellationToken, Task> work, string? name = null)
-        => throw new NotImplementedException();
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            var child = new ChildTask(name, _cts.Token, work);
+            _children.Add(child);
+
+            child.Completion.ContinueWith(
+                t => OnChildCompleted(child, name, t),
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default);
+
+            return child;
+        }
+    }
 
     /// <inheritdoc />
     public IChildTask<T> Spawn<T>(Func<CancellationToken, Task<T>> work, string? name = null)
@@ -63,5 +88,22 @@ public sealed class TaskGroup : ITaskGroup
         => throw new NotImplementedException();
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync() => throw new NotImplementedException();
+    public ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        throw new NotImplementedException();
+    }
+
+    private void OnChildCompleted(ChildTask child, string? name, Task completion)
+    {
+        lock (_gate)
+        {
+            _children.Remove(child);
+
+            if (completion.IsFaulted)
+            {
+                _failures.Add(new ChildFailure(name, completion.Exception!.InnerException ?? completion.Exception));
+            }
+        }
+    }
 }

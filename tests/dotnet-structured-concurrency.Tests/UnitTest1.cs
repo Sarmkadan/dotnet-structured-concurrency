@@ -16,9 +16,20 @@ public class TaskGroupTests
     }
 
     [Fact]
-    public void Spawn_NotYetImplemented()
+    public async Task Spawn_RunsWorkAndCompletes()
     {
         var group = TaskGroup.Open();
-        Assert.Throws<NotImplementedException>(() => group.Spawn(_ => Task.CompletedTask));
+        var ran = false;
+
+        var child = group.Spawn(_ =>
+        {
+            ran = true;
+            return Task.CompletedTask;
+        });
+
+        await child.Completion;
+
+        Assert.True(ran);
+        Assert.True(child.IsCompleted);
     }
 }
