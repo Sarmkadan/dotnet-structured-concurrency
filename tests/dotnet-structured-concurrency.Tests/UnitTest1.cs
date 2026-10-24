@@ -274,4 +274,50 @@ public class TaskGroupTests
 
         Assert.Equal(42, value);
     }
+
+    [Fact]
+    public async Task MaxConcurrency_NeverRunsMoreThanLimit()
+    {
+        var group = TaskGroup.Open(new TaskGroupOptions { MaxConcurrency = 3 });
+        var gate = new TaskCompletionSource();
+        var limitReached = new TaskCompletionSource();
+        var running = 0;
+        var entered = 0;
+        var maxRunning = 0;
+        var maxLock = new object();
+
+        for (var i = 0; i < 10; i++)
+        {
+            group.Spawn(async ct =>
+            {
+                var now = Interlocked.Increment(ref running);
+                lock (maxLock)
+                {
+                    maxRunning = Math.Max(maxRunning, now);
+                }
+
+                if (Interlocked.Increment(ref entered) == 3)
+                {
+                    limitReached.SetResult();
+                }
+
+                await gate.Task.WaitAsync(ct);
+                Interlocked.Decrement(ref running);
+            });
+        }
+
+        // Three children hold the slots; the other seven are queued until the gate opens.
+        await limitReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        gate.SetResult();
+        await group.DisposeAsync();
+
+        int observedMax;
+        lock (maxLock)
+        {
+            observedMax = maxRunning;
+        }
+
+        Assert.Equal(3, observedMax);
+        Assert.Equal(10, entered);
+    }
 }

@@ -17,6 +17,9 @@ public sealed class TaskGroup : ITaskGroup
     private readonly TaskGroupOptions _options;
     private readonly CancellationTokenSource _cts;
 
+    // Null when concurrency is unbounded. Children acquire a slot before running their work and release it when it ends.
+    private readonly SemaphoreSlim? _throttle;
+
     // _children, _failures and the _disposed check share _gate, so a child that finishes
     // before Spawn returns cannot remove itself before it has been added.
     private readonly object _gate = new();
@@ -28,6 +31,7 @@ public sealed class TaskGroup : ITaskGroup
     {
         _options = options;
         _cts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
+        _throttle = options.MaxConcurrency is int max ? new SemaphoreSlim(max, max) : null;
     }
 
     /// <summary>
@@ -145,7 +149,7 @@ public sealed class TaskGroup : ITaskGroup
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            return Register(new ChildTask(name, _cts.Token, work));
+            return Register(new ChildTask(name, _cts.Token, Throttle(work)));
         }
     }
 
@@ -158,7 +162,7 @@ public sealed class TaskGroup : ITaskGroup
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            return Register(new ChildTask<T>(name, _cts.Token, work));
+            return Register(new ChildTask<T>(name, _cts.Token, Throttle(work)));
         }
     }
 
@@ -244,12 +248,63 @@ public sealed class TaskGroup : ITaskGroup
             failures = _failures.ToArray();
         }
 
+        // Every child has finished, so no slot is still held and no Release can run after this.
+        _throttle?.Dispose();
         _cts.Dispose();
 
         if (failures.Length > 0)
         {
             throw new TaskGroupException(failures);
         }
+    }
+
+    /// <summary>
+    /// Wraps a child's work so it waits for a concurrency slot before running. A child cancelled while queued
+    /// throws from the wait without acquiring a slot. Returns <paramref name="work"/> unchanged when unbounded.
+    /// </summary>
+    private Func<CancellationToken, Task> Throttle(Func<CancellationToken, Task> work)
+    {
+        if (_throttle is not { } throttle)
+        {
+            return work;
+        }
+
+        return async ct =>
+        {
+            await throttle.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await work(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        };
+    }
+
+    /// <summary>
+    /// Generic counterpart of <see cref="Throttle(Func{CancellationToken, Task})"/> for value-producing children.
+    /// </summary>
+    private Func<CancellationToken, Task<T>> Throttle<T>(Func<CancellationToken, Task<T>> work)
+    {
+        if (_throttle is not { } throttle)
+        {
+            return work;
+        }
+
+        return async ct =>
+        {
+            await throttle.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                return await work(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        };
     }
 
     /// <summary>
