@@ -235,29 +235,7 @@ public sealed class TaskGroup : ITaskGroup
             _disposed = true;
         }
 
-        // Hook for TaskGroupOptions.ShutdownGracePeriod (bound the wait below and stop waiting on children that
-        // ignore their token). Not implemented yet; the wait is unbounded.
-
-        // A child's failure is recorded in OnChildCompleted, which runs as a continuation and can lag behind
-        // its Completion task. Looping until _children is empty guarantees every failure has been recorded.
-        while (true)
-        {
-            Task[] pending;
-            lock (_gate)
-            {
-                if (_children.Count == 0)
-                {
-                    break;
-                }
-
-                pending = _children.Select(child => child.Completion).ToArray();
-            }
-
-            await Task.WhenAll(pending.Select(Observe)).ConfigureAwait(false);
-
-            // Awaiting completed tasks does not yield, so give the removal continuations a turn to run.
-            await Task.Yield();
-        }
+        var abandonedAny = await AwaitChildrenAsync().ConfigureAwait(false);
 
         ChildFailure[] failures;
         lock (_gate)
@@ -271,8 +249,13 @@ public sealed class TaskGroup : ITaskGroup
             failures = _failures.ToArray();
         }
 
-        // Every child has finished, so no slot is still held and no Release can run after this.
-        _throttle?.Dispose();
+        // An abandoned child may still call Release on the throttle later, so the throttle is only disposed
+        // when every child has finished.
+        if (!abandonedAny)
+        {
+            _throttle?.Dispose();
+        }
+
         _deadline?.Dispose();
         _cts.Dispose();
 
@@ -280,6 +263,85 @@ public sealed class TaskGroup : ITaskGroup
         {
             throw new TaskGroupException(failures);
         }
+    }
+
+    /// <summary>
+    /// Waits until every child has finished and its failure, if any, is recorded. While the group token is not
+    /// cancelled the wait is unbounded. With <see cref="TaskGroupOptions.ShutdownGracePeriod"/>, once the token is
+    /// cancelled the wait ends after that period, and each child still running is removed from the scope and
+    /// recorded as a <see cref="TimeoutException"/>.
+    /// </summary>
+    /// <returns><see langword="true"/> when at least one child was abandoned.</returns>
+    private async Task<bool> AwaitChildrenAsync()
+    {
+        var abandonedAny = false;
+
+        // Completes when the group is cancelled. The registration is disposed when the wait ends.
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = _cts.Token.Register(() => cancelled.TrySetResult());
+
+        // Completes once the group is cancelled and the grace period has passed; null when no grace period is set.
+        var graceElapsed = _options.ShutdownGracePeriod is { } grace ? GraceElapsedAsync(cancelled.Task, grace) : null;
+
+        // A child's failure is recorded in OnChildCompleted, which runs as a continuation and can lag behind
+        // its Completion task. Looping until _children is empty guarantees every failure has been recorded.
+        while (true)
+        {
+            Task[] pending;
+            lock (_gate)
+            {
+                if (_children.Count == 0)
+                {
+                    return abandonedAny;
+                }
+
+                pending = _children.Select(child => child.Completion).ToArray();
+            }
+
+            var all = Task.WhenAll(pending.Select(Observe));
+            if (graceElapsed is null)
+            {
+                await all.ConfigureAwait(false);
+            }
+            else if (await Task.WhenAny(all, graceElapsed).ConfigureAwait(false) == graceElapsed && !all.IsCompleted)
+            {
+                abandonedAny |= AbandonRunningChildren() > 0;
+            }
+
+            // Awaiting completed tasks does not yield, so give the removal continuations a turn to run.
+            await Task.Yield();
+        }
+    }
+
+    /// <summary>
+    /// Stops waiting for children that are still running: removes them from the scope and records a
+    /// <see cref="TimeoutException"/> for each. Their work is not stopped; a late failure is no longer reported.
+    /// </summary>
+    /// <returns>The number of children abandoned.</returns>
+    private int AbandonRunningChildren()
+    {
+        lock (_gate)
+        {
+            var running = _children.Where(child => !child.IsCompleted).ToList();
+            foreach (var child in running)
+            {
+                _children.Remove(child);
+                _failures.Add(new ChildFailure(
+                    child.Name,
+                    new TimeoutException("Child ignored cancellation within the shutdown grace period.")));
+            }
+
+            return running.Count;
+        }
+    }
+
+    /// <summary>
+    /// Completes <paramref name="grace"/> after <paramref name="cancelled"/> completes.
+    /// </summary>
+    private static async Task GraceElapsedAsync(Task cancelled, TimeSpan grace)
+    {
+        await cancelled.ConfigureAwait(false);
+        await Task.Delay(grace).ConfigureAwait(false);
     }
 
     /// <summary>

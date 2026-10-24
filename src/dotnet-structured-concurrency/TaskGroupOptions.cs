@@ -24,7 +24,8 @@ public sealed class TaskGroupOptions
     public TimeSpan? Timeout { get; init; }
 
     /// <summary>
-    /// Grace period after cancellation before disposal stops waiting for children that ignore their token.
+    /// Grace period after cancellation before disposal stops waiting for children that ignore their token. Each such
+    /// child is reported as a <see cref="TimeoutException"/> in <see cref="TaskGroupException"/>.
     /// <see langword="null"/> means wait indefinitely (strictly structured).
     /// </summary>
     public TimeSpan? ShutdownGracePeriod { get; init; }

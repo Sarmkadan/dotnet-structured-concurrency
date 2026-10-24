@@ -346,4 +346,35 @@ public class TaskGroupTests
 
         await group.DisposeAsync();
     }
+
+    [Fact]
+    public async Task ShutdownGracePeriod_StopsWaiting_ForChildIgnoringToken()
+    {
+        var group = TaskGroup.Open(new TaskGroupOptions { ShutdownGracePeriod = TimeSpan.FromMilliseconds(50) });
+        var neverCompleted = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        try
+        {
+            var child = group.Spawn(async _ =>
+            {
+                started.SetResult();
+                await neverCompleted.Task;
+            }, "stubborn");
+
+            // Cancel only once the child is running; a child cancelled before it starts never runs at all.
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            group.Cancel();
+
+            var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+
+            var failure = Assert.Single(ex.Failures);
+            Assert.Equal("stubborn", failure.Name);
+            Assert.IsType<TimeoutException>(failure.Exception);
+            Assert.False(child.IsCompleted);
+        }
+        finally
+        {
+            neverCompleted.SetResult();
+        }
+    }
 }
