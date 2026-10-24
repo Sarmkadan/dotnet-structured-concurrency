@@ -78,4 +78,42 @@ public class TaskGroupTests
 
         Assert.Equal(0, group.ActiveCount);
     }
+
+    [Fact]
+    public async Task WaitAllAsync_ReturnsWhenChildrenDone()
+    {
+        var group = TaskGroup.Open();
+        var release = new TaskCompletionSource();
+        var child = group.Spawn(async _ => await release.Task);
+
+        var wait = group.WaitAllAsync();
+
+        Assert.False(wait.IsCompleted);
+        release.SetResult();
+        await wait.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(child.IsCompleted);
+        Assert.Equal(0, group.ActiveCount);
+    }
+
+    [Fact]
+    public async Task WaitAllAsync_AbortsOnToken_WithoutCancellingChildren()
+    {
+        var group = TaskGroup.Open();
+        var release = new TaskCompletionSource();
+        var child = group.Spawn(async _ => await release.Task);
+        using var abort = new CancellationTokenSource();
+
+        var wait = group.WaitAllAsync(abort.Token);
+        abort.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+        Assert.False(group.Token.IsCancellationRequested);
+        Assert.False(child.IsCompleted);
+
+        release.SetResult();
+        await child.Completion;
+
+        Assert.True(child.Completion.IsCompletedSuccessfully);
+    }
 }

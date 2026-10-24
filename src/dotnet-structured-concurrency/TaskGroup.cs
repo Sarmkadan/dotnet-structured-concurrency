@@ -116,8 +116,25 @@ public sealed class TaskGroup : ITaskGroup
     }
 
     /// <inheritdoc />
-    public Task WaitAllAsync(CancellationToken cancellationToken = default)
-        => throw new NotImplementedException();
+    public async Task WaitAllAsync(CancellationToken cancellationToken = default)
+    {
+        Task[] snapshot;
+        lock (_gate)
+        {
+            // Children spawned after this point are deliberately not awaited.
+            snapshot = _children.Select(child => child.Completion).ToArray();
+        }
+
+        // Faults are reported at DisposeAsync, so each child is observed here without propagating its exception.
+        var observed = snapshot.Select(completion => completion.ContinueWith(
+            _ => { },
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default));
+
+        // Only the wait is bounded by cancellationToken; the children keep running.
+        await Task.WhenAll(observed).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
     public ValueTask DisposeAsync()
