@@ -14,6 +14,7 @@ exit until all children are done, and one failure cancels the rest and surfaces 
 - Per-child cancellation and per-group cancellation, linked to an outer token
 - Optional `MaxConcurrency` throttle and whole-scope `Timeout`
 - Typed results via `Spawn<T>` and `IChildTask<T>`
+- `ITaskGroupFactory` / `TaskGroupFactory` to share one set of default options through dependency injection
 - `TaskGroupException` with per-child failure details and names for diagnostics
 - Zero dependencies, `net9.0`
 
@@ -219,6 +220,41 @@ static async Task PollFeedAsync(HttpClient http, CancellationToken ct)
     }
 }
 ```
+
+## Dependency injection
+
+`TaskGroupFactory` holds one preconfigured `TaskGroupOptions` and applies it to every group it opens, so
+call sites do not pass options around. Register it once and inject `ITaskGroupFactory` where a scope is needed:
+
+```csharp
+using Microsoft.Extensions.DependencyInjection;
+using StructuredConcurrency;
+
+services.AddSingleton<ITaskGroupFactory>(new TaskGroupFactory(new TaskGroupOptions { MaxConcurrency = 8 }));
+```
+
+```csharp
+public sealed class ReportService(ITaskGroupFactory groups)
+{
+    public Task BuildAsync(IEnumerable<string> sources, CancellationToken ct) =>
+        groups.RunAsync(group =>
+        {
+            foreach (var source in sources)
+            {
+                group.Spawn(token => LoadAsync(source, token), name: source);
+            }
+
+            return Task.CompletedTask;
+        }, ct);
+}
+```
+
+`ITaskGroupFactory` offers `Open(ct)` for a scope you dispose yourself, and `RunAsync(body, ct)` for a scope that
+closes after the body. Both behave like their `TaskGroup` counterparts, using the factory's options.
+
+The library itself does not reference any `Microsoft.Extensions.*` package. The `services` above is the
+`IServiceCollection` from your application's own container, and the factory is a plain class that any container
+can register.
 
 ## Comparison
 
