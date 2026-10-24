@@ -126,22 +126,79 @@ public sealed class TaskGroup : ITaskGroup
         }
 
         // Faults are reported at DisposeAsync, so each child is observed here without propagating its exception.
-        var observed = snapshot.Select(completion => completion.ContinueWith(
-            _ => { },
-            CancellationToken.None,
-            TaskContinuationOptions.None,
-            TaskScheduler.Default));
+        var observed = snapshot.Select(Observe);
 
         // Only the wait is bounded by cancellationToken; the children keep running.
         await Task.WhenAll(observed).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public ValueTask DisposeAsync()
+    /// <remarks>
+    /// Closes the scope. Spawning stops, every child is awaited, and the group's cancellation source is released.
+    /// Child exceptions are not rethrown directly; they are collected and thrown together as a
+    /// <see cref="TaskGroupException"/>. Calling this again is a no-op.
+    /// </remarks>
+    public async ValueTask DisposeAsync()
     {
-        _disposed = true;
-        throw new NotImplementedException();
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            // Set under _gate so that no Spawn can add a child after the snapshot below.
+            _disposed = true;
+        }
+
+        // Hooks for TaskGroupOptions.Timeout (cancel _cts once the deadline passes) and
+        // TaskGroupOptions.ShutdownGracePeriod (bound the wait below and stop waiting on children that ignore
+        // their token). Neither is implemented yet; the wait is unbounded.
+
+        // A child's failure is recorded in OnChildCompleted, which runs as a continuation and can lag behind
+        // its Completion task. Looping until _children is empty guarantees every failure has been recorded.
+        while (true)
+        {
+            Task[] pending;
+            lock (_gate)
+            {
+                if (_children.Count == 0)
+                {
+                    break;
+                }
+
+                pending = _children.Select(child => child.Completion).ToArray();
+            }
+
+            await Task.WhenAll(pending.Select(Observe)).ConfigureAwait(false);
+
+            // Awaiting completed tasks does not yield, so give the removal continuations a turn to run.
+            await Task.Yield();
+        }
+
+        ChildFailure[] failures;
+        lock (_gate)
+        {
+            failures = _failures.ToArray();
+        }
+
+        _cts.Dispose();
+
+        if (failures.Length > 0)
+        {
+            throw new TaskGroupException(failures);
+        }
     }
+
+    /// <summary>
+    /// Returns a task that completes when <paramref name="completion"/> does, whatever its outcome, so the
+    /// child's exception is not rethrown by the caller.
+    /// </summary>
+    private static Task Observe(Task completion) => completion.ContinueWith(
+        _ => { },
+        CancellationToken.None,
+        TaskContinuationOptions.None,
+        TaskScheduler.Default);
 
     /// <summary>
     /// Adds a freshly created child to the scope and hooks its completion. Must be called with <c>_gate</c> held,

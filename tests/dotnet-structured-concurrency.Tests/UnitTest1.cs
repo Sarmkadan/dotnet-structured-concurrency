@@ -116,4 +116,35 @@ public class TaskGroupTests
 
         Assert.True(child.Completion.IsCompletedSuccessfully);
     }
+
+    [Fact]
+    public async Task DisposeAsync_AwaitsAllChildren()
+    {
+        var group = TaskGroup.Open();
+        var release = new TaskCompletionSource();
+        var child = group.Spawn(async _ => await release.Task);
+
+        var dispose = group.DisposeAsync().AsTask();
+
+        Assert.False(dispose.IsCompleted);
+        Assert.False(child.IsCompleted);
+
+        release.SetResult();
+        await dispose.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(child.Completion.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_ThrowsTaskGroupException_WhenChildFaulted()
+    {
+        var group = TaskGroup.Open();
+        group.Spawn(_ => Task.FromException(new InvalidOperationException("boom")), "failing");
+
+        var ex = await Assert.ThrowsAsync<TaskGroupException>(() => group.DisposeAsync().AsTask());
+
+        var failure = Assert.Single(ex.Failures);
+        Assert.Equal("failing", failure.Name);
+        Assert.IsType<InvalidOperationException>(failure.Exception);
+    }
 }
