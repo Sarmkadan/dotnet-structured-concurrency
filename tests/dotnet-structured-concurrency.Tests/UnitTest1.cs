@@ -147,4 +147,66 @@ public class TaskGroupTests
         Assert.Equal("failing", failure.Name);
         Assert.IsType<InvalidOperationException>(failure.Exception);
     }
+
+    [Fact]
+    public async Task RunAsync_ClosesScope_AfterBody()
+    {
+        var finished = false;
+
+        await TaskGroup.RunAsync(group =>
+        {
+            group.Spawn(async ct =>
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+                finished = true;
+            });
+
+            return Task.CompletedTask;
+        });
+
+        Assert.True(finished);
+    }
+
+    [Fact]
+    public async Task RunAsync_BodyThrows_CancelsChildrenAndRethrowsBodyException()
+    {
+        IChildTask? child = null;
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => TaskGroup.RunAsync(group =>
+        {
+            child = group.Spawn(async ct => await Task.Delay(Timeout.Infinite, ct));
+            throw new InvalidOperationException("body");
+        }));
+
+        Assert.Equal("body", ex.Message);
+        Assert.NotNull(child);
+        Assert.True(child.Completion.IsCanceled);
+    }
+
+    [Fact]
+    public async Task RunAsync_BodyAndChildFault_ThrowsAggregateWithBothInners()
+    {
+        var ex = await Assert.ThrowsAsync<AggregateException>(() => TaskGroup.RunAsync(group =>
+        {
+            group.Spawn(_ => Task.FromException(new IOException("child")), "failing");
+            throw new InvalidOperationException("body");
+        }));
+
+        Assert.Equal(2, ex.InnerExceptions.Count);
+        Assert.IsType<InvalidOperationException>(ex.InnerExceptions[0]);
+        Assert.IsType<TaskGroupException>(ex.InnerExceptions[1]);
+    }
+
+    [Fact]
+    public async Task RunAsyncT_ReturnsBodyValue()
+    {
+        var value = await TaskGroup.RunAsync(group =>
+        {
+            group.Spawn(async ct => await Task.Delay(TimeSpan.FromMilliseconds(10), ct));
+
+            return Task.FromResult(42);
+        });
+
+        Assert.Equal(42, value);
+    }
 }

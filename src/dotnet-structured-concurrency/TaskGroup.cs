@@ -42,11 +42,73 @@ public sealed class TaskGroup : ITaskGroup
     /// <summary>
     /// Runs <paramref name="body"/> inside a fresh scope and closes the scope afterwards, awaiting all children.
     /// </summary>
+    /// <remarks>
+    /// Equivalent to <c>await using var group = Open(options, ct); await body(group);</c>, except that a throwing
+    /// <paramref name="body"/> cancels the group before the scope closes, so siblings stop instead of running on.
+    /// When the scope closes, the outcome follows these rules:
+    /// <list type="bullet">
+    /// <item>Body completes and no child faults: returns normally.</item>
+    /// <item>Body completes and a child faults: throws <see cref="TaskGroupException"/>.</item>
+    /// <item>Body throws and no child faults: the body's exception is rethrown unchanged, type and stack trace kept.</item>
+    /// <item>Body throws and a child faults: throws an <see cref="AggregateException"/> whose inner exceptions are, in
+    /// order, the body's exception and the <see cref="TaskGroupException"/>. The body's exception is never swallowed.</item>
+    /// </list>
+    /// </remarks>
     /// <param name="body">Code that spawns children into the provided group.</param>
-    /// <param name="options">Behavioural options.</param>
-    /// <param name="ct">Outer token.</param>
-    public static Task RunAsync(Func<ITaskGroup, Task> body, TaskGroupOptions? options = null, CancellationToken ct = default)
-        => throw new NotImplementedException();
+    /// <param name="options">Behavioural options; <see cref="TaskGroupOptions.Default"/> when omitted.</param>
+    /// <param name="ct">Outer token; its cancellation cancels the whole group.</param>
+    /// <returns>A task that completes once the body has finished and every child has been awaited.</returns>
+    public static async Task RunAsync(Func<ITaskGroup, Task> body, TaskGroupOptions? options = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+
+        var group = Open(options, ct);
+        try
+        {
+            await body(group).ConfigureAwait(false);
+        }
+        catch (Exception bodyException)
+        {
+            // Stop the siblings first; otherwise the scope would wait for children that have no reason to stop.
+            group.Cancel();
+
+            try
+            {
+                await group.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (TaskGroupException groupException)
+            {
+                throw new AggregateException(
+                    "The task group body and one or more children faulted.",
+                    bodyException,
+                    groupException);
+            }
+
+            // Only the body faulted: this rethrows the body's exception unchanged.
+            throw;
+        }
+
+        await group.DisposeAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> inside a fresh scope that produces a value, closes the scope afterwards, and
+    /// returns the value. Follows the same rules as <see cref="RunAsync(Func{ITaskGroup, Task}, TaskGroupOptions?, CancellationToken)"/>.
+    /// </summary>
+    /// <typeparam name="T">Type of the value returned by <paramref name="body"/>.</typeparam>
+    /// <param name="body">Code that spawns children into the provided group and returns a value.</param>
+    /// <param name="options">Behavioural options; <see cref="TaskGroupOptions.Default"/> when omitted.</param>
+    /// <param name="ct">Outer token; its cancellation cancels the whole group.</param>
+    /// <returns>The value returned by <paramref name="body"/>, available once every child has been awaited.</returns>
+    public static async Task<T> RunAsync<T>(Func<ITaskGroup, Task<T>> body, TaskGroupOptions? options = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+
+        T? result = default;
+        // Block body without a return value, so overload resolution picks the Task overload rather than recursing into this one.
+        await RunAsync(async group => { result = await body(group).ConfigureAwait(false); }, options, ct).ConfigureAwait(false);
+        return result!;
+    }
 
     /// <inheritdoc />
     public CancellationToken Token => _cts.Token;
