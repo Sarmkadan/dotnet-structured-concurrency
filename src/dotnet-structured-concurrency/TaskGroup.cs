@@ -62,12 +62,16 @@ public sealed class TaskGroup : ITaskGroup
     /// <param name="ct">Outer token; its cancellation cancels the whole group.</param>
     /// <returns>An open task group. Dispose it to close the scope.</returns>
     /// <remarks>
+    /// <paramref name="options"/> is checked with <see cref="TaskGroupOptions.Validate"/> before anything is allocated, so
+    /// invalid options fail here rather than later.
     /// <paramref name="ct"/> is linked into the group's token with <see cref="CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, CancellationToken)"/>,
     /// so a token whose source has already been disposed is not checked here: the group is opened without an error and
     /// that token's cancellation never reaches it. Pass a token from a live source.
     /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> has an out-of-range concurrency limit, timeout or grace period.</exception>
+    /// <exception cref="ArgumentException"><paramref name="options"/> has an undefined <see cref="FailurePolicy"/>.</exception>
     public static TaskGroup Open(TaskGroupOptions? options = null, CancellationToken ct = default)
-        => new(options ?? TaskGroupOptions.Default, ct);
+        => new((options ?? TaskGroupOptions.Default).Validate(), ct);
 
     /// <summary>
     /// Runs <paramref name="body"/> inside a fresh scope and closes the scope afterwards, awaiting all children.

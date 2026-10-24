@@ -35,6 +35,69 @@ public sealed class TaskGroupOptions
     /// cancellation is swallowed rather than reported. Default <see langword="true"/>.
     /// </summary>
     public bool IgnoreOwnCancellation { get; init; } = true;
+
+    /// <summary>
+    /// Checks that the options can be used and returns the options the group should run with.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Timeout"/> set to <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> means "no deadline", which is
+    /// the same as <see langword="null"/>. It is accepted and normalised: the returned copy has <see cref="Timeout"/> set
+    /// to <see langword="null"/>. Every other non-positive timeout is rejected. When nothing needs normalising, this
+    /// instance is returned as is, so the call can be chained.
+    /// </remarks>
+    /// <returns>This instance, or a copy with an infinite timeout normalised to <see langword="null"/>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <see cref="MaxConcurrency"/> is less than 1, <see cref="Timeout"/> is zero or negative (other than
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>), or <see cref="ShutdownGracePeriod"/> is negative.
+    /// </exception>
+    /// <exception cref="ArgumentException"><see cref="FailurePolicy"/> is not a defined <see cref="FailurePolicy"/> value.</exception>
+    public TaskGroupOptions Validate()
+    {
+        if (MaxConcurrency is { } maxConcurrency && maxConcurrency < 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(MaxConcurrency),
+                maxConcurrency,
+                "MaxConcurrency must be at least 1 when set. Use null for unbounded concurrency.");
+        }
+
+        if (!Enum.IsDefined(FailurePolicy))
+        {
+            throw new ArgumentException("FailurePolicy must be a defined FailurePolicy value.", nameof(FailurePolicy));
+        }
+
+        if (ShutdownGracePeriod is { } gracePeriod && gracePeriod < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ShutdownGracePeriod),
+                gracePeriod,
+                "ShutdownGracePeriod must not be negative. Use null to wait indefinitely.");
+        }
+
+        // Timeout is shadowed by this property, so the framework constant is spelled out in full.
+        if (Timeout == System.Threading.Timeout.InfiniteTimeSpan)
+        {
+            // Init-only properties can only be set in an object initializer, so the copy lists every property.
+            return new TaskGroupOptions
+            {
+                FailurePolicy = FailurePolicy,
+                MaxConcurrency = MaxConcurrency,
+                Timeout = null,
+                ShutdownGracePeriod = ShutdownGracePeriod,
+                IgnoreOwnCancellation = IgnoreOwnCancellation,
+            };
+        }
+
+        if (Timeout is { } timeout && timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(Timeout),
+                timeout,
+                "Timeout must be positive when set. Use null or Timeout.InfiniteTimeSpan for no deadline.");
+        }
+
+        return this;
+    }
 }
 
 /// <summary>
