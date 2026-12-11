@@ -117,6 +117,7 @@ static async Task RunBatchAsync(IEnumerable<string> jobs, CancellationToken ct)
 
 A child that throws is recorded by its group. The failure surfaces when the scope exits: leaving an
 `await using` block or the `TaskGroup.RunAsync` call throws a `TaskGroupException`.
+While the scope is closing, a child that is still running may spawn more children, and they are awaited too; `Spawn` throws `ObjectDisposedException` only after the last child has finished.
 
 - `TaskGroupException` derives from `AggregateException`. Its `Failures` property is an
   `IReadOnlyList<ChildFailure>` in the order the failures were observed. Each `ChildFailure` has a `Name`

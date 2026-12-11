@@ -53,6 +53,67 @@ public class TaskGroupDisposeTests
     }
 
     [Fact]
+    public async Task DisposeAsync_ChildSpawnsDuringDrain_NewChildIsAwaited()
+    {
+        var releaseChild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGrandchild = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var grandchildSpawned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var grandchildFinished = false;
+        var group = TaskGroup.Open();
+
+        group.Spawn(async _ =>
+        {
+            await releaseChild.Task;
+            group.Spawn(async _ =>
+            {
+                await releaseGrandchild.Task;
+                grandchildFinished = true;
+            }, "grandchild");
+            grandchildSpawned.SetResult();
+        }, "child");
+
+        var disposal = group.DisposeAsync().AsTask();
+
+        // The owner is draining, so the child is still allowed to spawn.
+        releaseChild.SetResult();
+        await grandchildSpawned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(disposal.IsCompleted);
+
+        releaseGrandchild.SetResult();
+        await disposal.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(grandchildFinished);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_SpawnAfterFullyClosed_ThrowsObjectDisposedException()
+    {
+        var group = TaskGroup.Open();
+        group.Spawn(_ => Task.CompletedTask);
+
+        await group.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        var ex = Assert.Throws<ObjectDisposedException>(() => group.Spawn(_ => Task.CompletedTask));
+        Assert.Equal(nameof(TaskGroup), ex.ObjectName);
+    }
+
+    [Fact]
+    public async Task WaitAllAsync_DuringDrain_ThrowsObjectDisposedException()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var group = TaskGroup.Open();
+        group.Spawn(async _ => await release.Task);
+
+        var disposal = group.DisposeAsync().AsTask();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => group.WaitAllAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+
+        release.SetResult();
+        await disposal.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task DisposeAsync_CalledTwice_IsNoOp()
     {
         var group = TaskGroup.Open();

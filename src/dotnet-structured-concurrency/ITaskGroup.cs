@@ -32,7 +32,7 @@ public interface ITaskGroup : IAsyncDisposable
     /// <param name="name">Optional diagnostic name, surfaced in <see cref="TaskGroupException"/>.</param>
     /// <returns>A handle that can be awaited or cancelled individually.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
-    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
+    /// <exception cref="ObjectDisposedException">The scope has fully closed and no child can be added.</exception>
     IChildTask Spawn(Func<CancellationToken, Task> work, string? name = null);
 
     /// <summary>
@@ -47,7 +47,7 @@ public interface ITaskGroup : IAsyncDisposable
     /// <param name="name">Optional diagnostic name.</param>
     /// <returns>A handle whose <see cref="IChildTask{T}.Result"/> completes with the child's value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
-    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
+    /// <exception cref="ObjectDisposedException">The scope has fully closed and no child can be added.</exception>
     IChildTask<T> Spawn<T>(Func<CancellationToken, Task<T>> work, string? name = null);
 
     /// <summary>

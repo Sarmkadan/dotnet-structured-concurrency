@@ -27,12 +27,21 @@ public sealed class TaskGroup : ITaskGroup
     private const string NullTaskMessage =
         "The child's work delegate returned null instead of a Task. Return a Task (for example Task.CompletedTask) from the work delegate.";
 
-    // _children, _failures, _timedOut and the _disposed check share _gate, so a child that finishes
+    // _children, _failures, _timedOut and _state share _gate, so a child that finishes
     // before Spawn returns cannot remove itself before it has been added.
     private readonly object _gate = new();
     private readonly HashSet<IChildTask> _children = new();
     private readonly List<ChildFailure> _failures = new();
-    private volatile bool _disposed;
+    private GroupState _state = GroupState.Open;
+
+    // Open: children may be spawned. Closing: DisposeAsync has started and children may still spawn until the
+    // drain sees none left. Closed: the final empty check passed under _gate, so nothing can be added any more.
+    private enum GroupState
+    {
+        Open,
+        Closing,
+        Closed,
+    }
 
     // Set when the deadline fires while the outer token is still live, so an outer cancellation is never a timeout.
     private volatile bool _timedOut;
@@ -194,7 +203,7 @@ public sealed class TaskGroup : ITaskGroup
     /// <param name="name">Optional diagnostic name, surfaced in <see cref="TaskGroupException"/>.</param>
     /// <returns>A handle that can be awaited or cancelled individually.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
-    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
+    /// <exception cref="ObjectDisposedException">The scope has fully closed and no child can be added.</exception>
     public IChildTask Spawn(Func<CancellationToken, Task> work, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(work);
@@ -220,7 +229,7 @@ public sealed class TaskGroup : ITaskGroup
     /// <param name="name">Optional diagnostic name.</param>
     /// <returns>A handle whose <see cref="IChildTask{T}.Result"/> completes with the child's value.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="work"/> is <see langword="null"/>. No child is registered.</exception>
-    /// <exception cref="ObjectDisposedException">The group has already begun shutting down.</exception>
+    /// <exception cref="ObjectDisposedException">The scope has fully closed and no child can be added.</exception>
     public IChildTask<T> Spawn<T>(Func<CancellationToken, Task<T>> work, string? name = null)
     {
         ArgumentNullException.ThrowIfNull(work);
@@ -250,13 +259,16 @@ public sealed class TaskGroup : ITaskGroup
     }
 
     /// <inheritdoc />
-    /// <exception cref="ObjectDisposedException">The group has already been disposed. Thrown through the returned task.</exception>
+    /// <exception cref="ObjectDisposedException">Disposal has begun. Thrown through the returned task.</exception>
     public async Task WaitAllAsync(CancellationToken cancellationToken = default)
     {
         Task[] snapshot;
         lock (_gate)
         {
-            ThrowIfDisposed();
+            if (_state != GroupState.Open)
+            {
+                throw new ObjectDisposedException(nameof(TaskGroup));
+            }
 
             // Children spawned after this point are deliberately not awaited.
             snapshot = _children.Select(child => child.Completion).ToArray();
@@ -271,21 +283,22 @@ public sealed class TaskGroup : ITaskGroup
 
     /// <inheritdoc />
     /// <remarks>
-    /// Closes the scope. Spawning stops, every child is awaited, and the group's cancellation source is released.
-    /// Child exceptions are not rethrown directly; they are collected and thrown together as a
+    /// Closes the scope. Every child is awaited, and the group's cancellation source is released. Children that are
+    /// still running may spawn more children while the scope drains, and those are awaited too; once the last child
+    /// has finished, spawning throws. Child exceptions are not rethrown directly; they are collected and thrown together as a
     /// <see cref="TaskGroupException"/>. Calling this again is a no-op.
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
         lock (_gate)
         {
-            if (_disposed)
+            if (_state != GroupState.Open)
             {
                 return;
             }
 
-            // Set under _gate so that no Spawn can add a child after the snapshot below.
-            _disposed = true;
+            // Set under _gate so that the transition is ordered against Spawn and WaitAllAsync.
+            _state = GroupState.Closing;
         }
 
         var abandonedAny = await AwaitChildrenAsync().ConfigureAwait(false);
@@ -345,6 +358,8 @@ public sealed class TaskGroup : ITaskGroup
             {
                 if (_children.Count == 0)
                 {
+                    // Closed in the same lock as the empty check, so no child can be added after it.
+                    _state = GroupState.Closed;
                     return abandonedAny;
                 }
 
@@ -437,11 +452,12 @@ public sealed class TaskGroup : ITaskGroup
         work(ct) ?? throw new InvalidOperationException(NullTaskMessage);
 
     /// <summary>
-    /// Throws <see cref="ObjectDisposedException"/> naming <see cref="TaskGroup"/> once shutdown has begun. Called with <c>_gate</c> held.
+    /// Throws <see cref="ObjectDisposedException"/> naming <see cref="TaskGroup"/> once the scope is fully closed. Spawning
+    /// is still allowed while closing. Called with <c>_gate</c> held.
     /// </summary>
     private void ThrowIfDisposed()
     {
-        if (_disposed)
+        if (_state == GroupState.Closed)
         {
             throw new ObjectDisposedException(nameof(TaskGroup));
         }
