@@ -18,6 +18,9 @@ public sealed class TaskGroup : ITaskGroup
     private readonly CancellationToken _outerToken;
     private readonly CancellationTokenSource _cts;
 
+    // Captured at construction: CancellationTokenSource.Token throws once _cts is disposed, and the token is still needed after that.
+    private readonly CancellationToken _token;
+
     // Null when no timeout is configured. Armed at construction; cancelling it cancels _cts through the link.
     private readonly CancellationTokenSource? _deadline;
 
@@ -62,6 +65,8 @@ public sealed class TaskGroup : ITaskGroup
         {
             _cts = CancellationTokenSource.CreateLinkedTokenSource(outerToken);
         }
+
+        _token = _cts.Token;
     }
 
     /// <summary>
@@ -167,7 +172,7 @@ public sealed class TaskGroup : ITaskGroup
     }
 
     /// <inheritdoc />
-    public CancellationToken Token => _cts.Token;
+    public CancellationToken Token => _token;
 
     /// <inheritdoc />
     public int ActiveCount
@@ -587,7 +592,7 @@ public sealed class TaskGroup : ITaskGroup
     /// Returns <see langword="true"/> when <paramref name="exception"/> is the <see cref="OperationCanceledException"/>
     /// a child throws in response to its own cancellation: either its own token was cancelled (through
     /// <see cref="IChildTask.Cancel"/> or the group), or the group (or the outer token) has been cancelled and the
-    /// exception carries the group's token. A cancellation tied to any other token is never own.
+    /// exception carries the group's token or the outer token. A cancellation tied to any other token is never own.
     /// Must be called with <c>_gate</c> held.
     /// </summary>
     /// <param name="exception">The exception the child completed with.</param>
@@ -610,6 +615,12 @@ public sealed class TaskGroup : ITaskGroup
             return false;
         }
 
-        return canceled.CancellationToken == _cts.Token;
+        // A child that passed the outer token straight through throws with that token, not the group's.
+        if (_outerToken.IsCancellationRequested && canceled.CancellationToken == _outerToken)
+        {
+            return true;
+        }
+
+        return canceled.CancellationToken == _token;
     }
 }
