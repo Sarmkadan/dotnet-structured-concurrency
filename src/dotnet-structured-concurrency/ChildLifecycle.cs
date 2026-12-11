@@ -40,10 +40,21 @@ internal sealed class ChildLifecycle
         lock (_gate)
         {
             // Once the child has finished its CTS is disposed; cancelling a finished child is a no-op.
-            if (!_released)
+            if (_released)
             {
-                _linkedCts.Cancel();
+                return;
             }
+        }
+
+        // Outside the lock: Cancel runs registered callbacks synchronously, and those may block on the child finishing,
+        // which needs Release to take the same lock.
+        try
+        {
+            _linkedCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Release disposed the CTS between the check and the cancel, so the child has already finished.
         }
     }
 
