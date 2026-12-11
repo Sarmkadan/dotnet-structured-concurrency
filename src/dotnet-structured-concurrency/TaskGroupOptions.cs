@@ -36,6 +36,9 @@ public sealed class TaskGroupOptions
     /// </summary>
     public bool IgnoreOwnCancellation { get; init; } = true;
 
+    // Longest delay the timer APIs accept (uint.MaxValue - 1 ms, about 49.7 days).
+    private static readonly TimeSpan _maxDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+
     /// <summary>
     /// Checks that the options can be used and returns the options the group should run with.
     /// </summary>
@@ -48,7 +51,8 @@ public sealed class TaskGroupOptions
     /// <returns>This instance, or a copy with an infinite timeout normalised to <see langword="null"/>.</returns>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <see cref="MaxConcurrency"/> is less than 1, <see cref="Timeout"/> is zero or negative (other than
-    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>), or <see cref="ShutdownGracePeriod"/> is negative.
+    /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>), <see cref="ShutdownGracePeriod"/> is negative, or either
+    /// time span exceeds <c>uint.MaxValue - 1</c> milliseconds (about 49.7 days).
     /// </exception>
     /// <exception cref="ArgumentException"><see cref="FailurePolicy"/> is not a defined <see cref="FailurePolicy"/> value.</exception>
     public TaskGroupOptions Validate()
@@ -74,6 +78,14 @@ public sealed class TaskGroupOptions
                 "ShutdownGracePeriod must not be negative. Use null to wait indefinitely.");
         }
 
+        if (ShutdownGracePeriod is { } longGracePeriod && longGracePeriod > _maxDelay)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ShutdownGracePeriod),
+                longGracePeriod,
+                "ShutdownGracePeriod must not exceed about 49.7 days (uint.MaxValue - 1 milliseconds). Use null to wait indefinitely.");
+        }
+
         // Timeout is shadowed by this property, so the framework constant is spelled out in full.
         if (Timeout == System.Threading.Timeout.InfiniteTimeSpan)
         {
@@ -94,6 +106,14 @@ public sealed class TaskGroupOptions
                 nameof(Timeout),
                 timeout,
                 "Timeout must be positive when set. Use null or Timeout.InfiniteTimeSpan for no deadline.");
+        }
+
+        if (Timeout is { } longTimeout && longTimeout > _maxDelay)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(Timeout),
+                longTimeout,
+                "Timeout must not exceed about 49.7 days (uint.MaxValue - 1 milliseconds). Use null or Timeout.InfiniteTimeSpan for no deadline.");
         }
 
         return this;

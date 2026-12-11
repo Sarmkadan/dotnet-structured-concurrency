@@ -73,4 +73,44 @@ public class TaskGroupOptionsTests
 
         Assert.Equal(nameof(TaskGroupOptions.MaxConcurrency), exception.ParamName);
     }
+
+    [Fact]
+    public void Validate_TimeoutAboveMaximum_Throws()
+    {
+        var options = new TaskGroupOptions { Timeout = TimeSpan.FromDays(60) };
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate());
+
+        Assert.Equal(nameof(TaskGroupOptions.Timeout), exception.ParamName);
+    }
+
+    [Fact]
+    public void Validate_GracePeriodAboveMaximum_Throws()
+    {
+        var options = new TaskGroupOptions { ShutdownGracePeriod = TimeSpan.FromDays(60) };
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() => options.Validate());
+
+        Assert.Equal(nameof(TaskGroupOptions.ShutdownGracePeriod), exception.ParamName);
+    }
+
+    [Fact]
+    public void Validate_TimeoutAtMaximum_Passes()
+    {
+        var options = new TaskGroupOptions { Timeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1) };
+
+        var validated = options.Validate();
+
+        Assert.Same(options, validated);
+    }
+
+    [Fact]
+    public void Factory_GracePeriodAboveMaximum_ThrowsAtConstruction()
+    {
+        var defaults = new TaskGroupOptions { ShutdownGracePeriod = TimeSpan.FromDays(60) };
+
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(() => new TaskGroupFactory(defaults));
+
+        Assert.Equal(nameof(TaskGroupOptions.ShutdownGracePeriod), exception.ParamName);
+    }
 }

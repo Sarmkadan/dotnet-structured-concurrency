@@ -57,8 +57,8 @@ await TaskGroup.RunAsync(async g =>
 |----------|------|---------|---------|
 | `FailurePolicy` | `FailurePolicy` | `CancelSiblings` | What happens when a child faults. `CancelSiblings`: the group is cancelled at the first failure and that failure is rethrown in a `TaskGroupException` at scope exit. `CollectAll`: siblings run to completion and every failure is collected into the `TaskGroupException`. |
 | `MaxConcurrency` | `int?` | `null` (unbounded) | Maximum number of children running at once. Extra children wait for a slot and start as slots free up. |
-| `Timeout` | `TimeSpan?` | `null` (no timeout) | Overall deadline for the scope. When it passes, the group is cancelled and disposal reports a `TimeoutException` inside a `TaskGroupException`. An outer cancellation is never reported as a timeout. |
-| `ShutdownGracePeriod` | `TimeSpan?` | `null` (wait indefinitely) | After cancellation, how long disposal waits for children that ignore their token. Children still running when it ends are abandoned and each is reported as a `TimeoutException`. Their work is not stopped. |
+| `Timeout` | `TimeSpan?` | `null` (no timeout) | Overall deadline for the scope. When it passes, the group is cancelled and disposal reports a `TimeoutException` inside a `TaskGroupException`. An outer cancellation is never reported as a timeout. Must be at most about 49.7 days (`uint.MaxValue - 1` ms). |
+| `ShutdownGracePeriod` | `TimeSpan?` | `null` (wait indefinitely) | After cancellation, how long disposal waits for children that ignore their token. Children still running when it ends are abandoned and each is reported as a `TimeoutException`. Their work is not stopped. Must not be negative and at most about 49.7 days. |
 | `IgnoreOwnCancellation` | `bool` | `true` | When `true`, an `OperationCanceledException` that a child throws in response to the group's own cancellation (or its own `Cancel()`) is not reported as a failure. When `false`, it is reported like any other fault. |
 
 Throttled fan-out: download up to four files at a time and collect the results in input order.
