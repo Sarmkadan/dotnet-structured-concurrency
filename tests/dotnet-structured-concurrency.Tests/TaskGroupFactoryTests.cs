@@ -10,7 +10,7 @@ public class TaskGroupFactoryTests
         // MaxConcurrency = 1 is only in the factory's defaults; Open is called without any options.
         ITaskGroupFactory factory = new TaskGroupFactory(new TaskGroupOptions { MaxConcurrency = 1 });
         var gate = new TaskCompletionSource();
-        var firstEntered = new TaskCompletionSource();
+        var anyEntered = new TaskCompletionSource();
         var running = 0;
         var maxRunning = 0;
         var maxLock = new object();
@@ -20,21 +20,22 @@ public class TaskGroupFactoryTests
         group.Spawn(async ct =>
         {
             TrackEntry(ref running, ref maxRunning, maxLock);
-            firstEntered.SetResult();
+            anyEntered.TrySetResult();
             await gate.Task.WaitAsync(ct);
             Interlocked.Decrement(ref running);
         }, "first");
         group.Spawn(async ct =>
         {
             TrackEntry(ref running, ref maxRunning, maxLock);
+            anyEntered.TrySetResult();
             await gate.Task.WaitAsync(ct);
             Interlocked.Decrement(ref running);
         }, "second");
 
         try
         {
-            // The second child is queued behind the first; both count as active but only one may run.
-            await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // Either child may win the single slot; the other is queued. Both count as active but only one may run.
+            await anyEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(2, group.ActiveCount);
         }
         finally
